@@ -23,6 +23,7 @@ from eda import (
     compute_diurnal_profiles
 )
 from utils import (
+    CITY_COORDS,
     read_ledger_records,
     FORECAST_LEDGER_FILE,
     AGENT_CALL_LOG_FILE,
@@ -30,17 +31,18 @@ from utils import (
     CACHE_DIR
 )
 
-st.set_page_config(page_title="AgentWeather | Karachi", page_icon="🌤️", layout="wide")
+st.set_page_config(page_title="AgentWeather | New York", page_icon="🌤️", layout="wide")
 
 # Header Section
 st.title("🌤️ AgentWeather: Autonomous Weather & AQI Forecasting System")
-st.caption("10Pearls SHINE Internship Program — Cohort 10 | Target City: **Karachi, Pakistan**")
+st.caption("10Pearls SHINE Internship Program — Cohort 10 | Target City: **New York, USA** (2-Year Open-Meteo Archive)")
 
 # Sidebar Controls
-st.sidebar.image("https://img.shields.io/badge/Status-Step%202%20Active-brightgreen", width=150)
+st.sidebar.image("https://img.shields.io/badge/Status-2Yr%20Live%20Data-brightgreen", width=150)
 st.sidebar.header("🕹️ Control Center")
-selected_city = st.sidebar.selectbox("Target City", ["Karachi", "Lahore", "Islamabad"], index=0)
-st.sidebar.caption("📍 Coordinates: 24.8607° N, 67.0011° E (Karachi Coastal)")
+selected_city = st.sidebar.selectbox("Target City", ["New York", "Karachi", "Lahore", "Islamabad"], index=0)
+lat, lon = CITY_COORDS.get(selected_city, (40.7128, -74.0060))
+st.sidebar.caption(f"📍 Coordinates: {lat}° N, {lon}° E ({selected_city})")
 
 refresh_btn = st.sidebar.button("🔄 Execute Agent Cycle", use_container_width=True)
 

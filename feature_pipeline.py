@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from utils import (
     fetch_raw_openweather,
     fetch_raw_aqicn,
+    fetch_open_meteo_history,
     get_hopsworks_project,
     CACHE_DIR
 )
@@ -24,7 +25,7 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.copy()
     if not pd.api.types.is_datetime64_any_dtype(df["timestamp"]):
-        df["timestamp"] = pd.to_datetime(df["timestamp"])
+        df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
     
     df = df.sort_values("timestamp").reset_index(drop=True)
     
@@ -95,36 +96,47 @@ def generate_historical_backfill(city: str = "Karachi", days: int = 14) -> pd.Da
     df = pd.DataFrame(records)
     return compute_engineered_features(df)
 
-def run_feature_pipeline(city: str = "Karachi") -> pd.DataFrame:
+def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -> pd.DataFrame:
     """
     Executes Feature Pipeline:
     1. Fetches current live weather & pollutant readings.
-    2. Aligns and fuses with historical dataset.
+    2. Aligns and fuses with 2-year Open-Meteo historical dataset.
     3. Writes features to Hopsworks Feature Store (or local fallback).
     """
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Ingesting and aligning features for {city}...")
     w_raw = fetch_raw_openweather(city)
     a_raw = fetch_raw_aqicn(city)
     
+    # Primary source alignment to minimize training-serving skew
+    live_aqi = w_raw.get("aqi") if w_raw.get("source") == "Open-Meteo_Live" else a_raw.get("aqi", 50.0)
+    
     current_record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "city": city,
-        "temperature": w_raw.get("temperature", 28.0),
-        "humidity": w_raw.get("humidity", 65.0),
-        "aqi": a_raw.get("aqi", 135.0),
-        "uv_index": w_raw.get("uv_index", 4.5),
-        "wind_speed": w_raw.get("wind_speed", 5.0),
+        "temperature": w_raw.get("temperature", 15.0),
+        "humidity": w_raw.get("humidity", 60.0),
+        "aqi": live_aqi,
+        "uv_index": w_raw.get("uv_index", 2.0),
+        "wind_speed": w_raw.get("wind_speed", 4.0),
         "wind_deg": w_raw.get("wind_deg", 230.0),
         "precipitation": w_raw.get("precipitation", 0.0)
     }
     
-    if os.path.exists(FEATURE_STORE_CSV):
+    need_backfill = force_backfill or not os.path.exists(FEATURE_STORE_CSV)
+    if not need_backfill:
         df_existing = pd.read_csv(FEATURE_STORE_CSV)
-        df_all = pd.concat([df_existing, pd.DataFrame([current_record])], ignore_index=True)
-    else:
-        print("Initializing 14-day historical backfill for Karachi...")
-        df_all = generate_historical_backfill(city, days=14)
-        df_all = pd.concat([df_all, pd.DataFrame([current_record])], ignore_index=True)
+        if "city" in df_existing.columns and df_existing["city"].iloc[-1] != city:
+            need_backfill = True
+        else:
+            df_all = pd.concat([df_existing, pd.DataFrame([current_record])], ignore_index=True)
+
+    if need_backfill:
+        print(f"Fetching 2-year (730 days) real historical backfill for {city} via Open-Meteo...")
+        df_hist = fetch_open_meteo_history(city, days=730)
+        if df_hist is None or df_hist.empty:
+            print("Open-Meteo archive unavailable; falling back to simulated backfill.")
+            df_hist = generate_historical_backfill(city, days=14)
+        df_all = pd.concat([df_hist, pd.DataFrame([current_record])], ignore_index=True)
         
     df_features = compute_engineered_features(df_all)
     df_features.to_csv(FEATURE_STORE_CSV, index=False)
@@ -138,7 +150,7 @@ def run_feature_pipeline(city: str = "Karachi") -> pd.DataFrame:
                 name="agent_weather_features",
                 version=1,
                 primary_key=["timestamp", "city"],
-                description="Karachi 6-metric engineered weather and AQI features"
+                description="6-metric engineered weather and AQI features"
             )
             fg.insert(df_features.tail(24))
             print("Hopsworks Feature Group synchronized.")
@@ -149,4 +161,4 @@ def run_feature_pipeline(city: str = "Karachi") -> pd.DataFrame:
     return df_features
 
 if __name__ == "__main__":
-    run_feature_pipeline("Karachi")
+    run_feature_pipeline("New York", force_backfill=True)

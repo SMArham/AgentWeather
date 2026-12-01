@@ -16,7 +16,7 @@ def get_eda_dataset() -> pd.DataFrame:
         from feature_pipeline import run_feature_pipeline
         run_feature_pipeline("Karachi")
     df = pd.read_csv(FEATURE_STORE_CSV)
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
     return df
 
 def compute_summary_statistics(df: pd.DataFrame) -> pd.DataFrame:

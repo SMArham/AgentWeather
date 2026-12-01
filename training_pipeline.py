@@ -41,7 +41,7 @@ def run_training_pipeline():
         run_feature_pipeline("Karachi")
         
     df = pd.read_csv(FEATURE_STORE_CSV)
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
     df = df.sort_values("timestamp").reset_index(drop=True)
     
     feature_cols = [
