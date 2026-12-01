@@ -1,44 +1,43 @@
 """
-Weather Report Agent: Synthesizes 24h forecasts and hazard alerts
-into a news-style weather report using Groq LLM with deterministic fallback.
-Logs prompt, response, latency, status, and failures.
+Weather Report Agent: Synthesizes 24h New York forecasts and hazard alerts
+into a crisp, simple, impactful news-style weather briefing using Groq LLM
+with deterministic fallback and complete audit logging.
 """
-import os
 import time
 from state import AgentWeatherState
 from utils import log_agent_call, get_pkt_now, get_secret
 
 
 def _deterministic_report(city: str, forecast: dict, alerts: list) -> str:
-    temp = forecast.get("temperature", 15.0)
-    aqi = forecast.get("aqi", 50.0)
+    temp = forecast.get("temperature", 10.0)
+    aqi = forecast.get("aqi", 40.0)
     hum = forecast.get("humidity", 60.0)
     wind = forecast.get("wind_speed", 4.0)
-    wind_deg = forecast.get("wind_deg", 230.0)
+    wind_deg = forecast.get("wind_deg", 270.0)
     precip = forecast.get("precipitation", 0.0)
-    rain_prob = forecast.get("rain_probability", 0.0)
+    rain_prob = forecast.get("rain_probability", 5.0)
     uv = forecast.get("uv_index", 2.0)
 
     aqi_cat = "Good" if aqi <= 50 else "Moderate" if aqi <= 100 else "Unhealthy for Sensitive Groups" if aqi <= 150 else "Unhealthy"
 
     lines = [
-        f"### 🎙️ 24-Hour Weather & Environmental Briefing: {city}",
-        f"**Broadcast Time:** {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}",
+        f"### 🎙️ New York 24-Hour Weather & Air Quality Report",
+        f"**Issued:** {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}",
         "",
-        f"Good evening. Over the next 24 hours, **{city}** is forecasted to experience an average temperature of **{temp:.1f}°C** with relative humidity near **{hum:.0f}%**. "
-        f"Winds will blow from **{wind_deg:.0f}° at {wind:.1f} m/s**, while peak UV radiation is expected around **{uv:.1f}**.",
+        f"Here is your 24-hour weather outlook for **{city}**. Expect temperatures around **{temp:.1f}°C** with relative humidity near **{hum:.0f}%**. "
+        f"Winds are blowing from **{wind_deg:.0f}° at {wind:.1f} m/s**, and peak UV exposure will reach **{uv:.1f}**.",
         "",
         f"* **Air Quality (AQI):** **{aqi:.0f}** (*{aqi_cat}*)",
-        f"* **Precipitation:** **{precip:.1f} mm** (*{rain_prob:.0f}% rain probability*)",
+        f"* **Precipitation:** **{precip:.1f} mm** (*{rain_prob:.0f}% chance of rain*)",
         "",
     ]
 
     if alerts:
-        lines.append("⚠️ **Active Hazard Advisories:**")
+        lines.append("⚠️ **Safety Advisories:**")
         for a in alerts:
             lines.append(f"* **[{a['level']}]** (*{a['target_group']}*): {a['message']} — *{a['recommendation']}*")
     else:
-        lines.append("✅ **Safety Status:** Atmospheric conditions remain within safe thresholds across all six monitored metrics.")
+        lines.append("✅ **Safety Outlook:** All six environmental metrics are within safe thresholds. Enjoy your day outdoors.")
 
     return "\n".join(lines)
 
@@ -51,9 +50,10 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
     t0 = time.time()
     groq_key = get_secret("GROQ_API_KEY")
     prompt = (
-        f"Write a crisp, broadcast-news style 24-hour weather report for {city}. "
-        f"Forecast: {forecast}. Active Alerts: {alerts}. "
-        f"Include timestamp: {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}."
+        f"You are a crisp TV weather anchor. Write a short, clear, easy-to-read, impactful news-style 24-hour weather report for {city} in simple English. "
+        f"Use exact numbers from this forecast: {forecast}. "
+        f"Include these alerts clearly if any: {alerts}. "
+        f"Header timestamp must show: {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}."
     )
 
     if groq_key:

@@ -128,18 +128,16 @@ def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
 
     threading.Thread(target=_worker, daemon=True).start()
 
-CITY_COORDS = {
-    "New York": (40.7128, -74.0060),
-    "Karachi": (24.8607, 67.0011),
-    "Lahore": (31.5204, 74.3587),
-    "Islamabad": (33.6844, 73.0479),
-}
+TARGET_CITY = "New York"
+TARGET_LAT = 40.7128
+TARGET_LON = -74.0060
+CITY_COORDS = {"New York": (TARGET_LAT, TARGET_LON)}
 
-def fetch_open_meteo_live(city: str = "New York") -> Optional[Dict[str, Any]]:
+def fetch_open_meteo_live(city: str = TARGET_CITY) -> Optional[Dict[str, Any]]:
     """
-    Fetches real-time weather and air-quality data from Open-Meteo APIs (keyless).
+    Fetches real-time weather and air-quality data for New York from Open-Meteo APIs (keyless).
     """
-    latitude, longitude = CITY_COORDS.get(city, CITY_COORDS["New York"])
+    latitude, longitude = CITY_COORDS.get(city, (TARGET_LAT, TARGET_LON))
     try:
         import urllib.request
         weather_url = f"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m,uv_index"

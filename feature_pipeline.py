@@ -27,8 +27,9 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     if not pd.api.types.is_datetime64_any_dtype(df["timestamp"]):
         df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
 
-    # Deduplicate same timestamp+city to prevent rolling-window distortion on retries
+    # Deduplicate same timestamp+city (UPSERT semantics) & filter strictly to target city
     if "city" in df.columns:
+        df = df[df["city"] == "New York"] if (df["city"] == "New York").any() else df
         df = df.drop_duplicates(subset=["timestamp", "city"], keep="last")
     df = df.sort_values("timestamp").reset_index(drop=True)
 

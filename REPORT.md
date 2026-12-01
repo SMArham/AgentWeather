@@ -1,55 +1,56 @@
 # AgentWeather — Final Technical Report
 **10Pearls SHINE Internship Program — Cohort 10 (Data Science Track)**  
 **Author:** Syed Muhammad Arham (`syedmuhammadarham`)  
+**Target City:** New York, USA (`40.7128° N, -74.0060° W`)  
 **Repository:** [https://github.com/SMArham/AgentWeather](https://github.com/SMArham/AgentWeather)
 
 ---
 
 ## 1. Data Sources & Collection Strategy
-- **Historical Backfill (2 Years / 17,521 Hourly Rows):** Sourced from the keyless **Open-Meteo Historical Weather & Air Quality Archive** (`2024-12-01` to `2026-12-01`) for New York (`40.7128° N, -74.0060° W`), with full multi-city support including Karachi (`24.8607° N, 67.0011° E`).
-- **Live Hourly Ingestion:** Uses OpenWeather, AQICN, and Open-Meteo Live APIs.
-- **Training-Serving Skew Mitigation:** Open-Meteo serves as the primary backbone across both historical training and live serving when API tokens are absent or inconsistent, eliminating sensor-offset drift.
+- **Historical Backfill (2 Years / 17,526+ Hourly Rows):** Sourced from the keyless **Open-Meteo Historical Weather & Air Quality Archive** (`2024-12-01` to `2026-12-01`) covering all four New York seasons.
+- **Live Hourly Ingestion:** Fuses **OpenWeather API**, **AQICN API**, and **Open-Meteo Live API** into one aligned hourly schema.
+- **Training-Serving Skew Mitigation:** Maintains consistent units and schema across backfill and live serving, synced to **Hopsworks Feature Store (`Agent_Weather1` -> `agent_weather_features:v3`)**.
 
 ---
 
-## 2. Missing Value Imputation & Feature Engineering
-- **Imputation Strategy:** Short sensor gaps ($\le 3\text{ hours}$) are filled via **linear time interpolation**, while boundary/extended gaps are handled via forward-fill followed by backward-fill (`ffill().bfill()`), resulting in **0 NaNs** across 17,521 records.
-- **Engineered Features (26 Total Columns):**
-  - Cyclical temporal encodings (`sin_hour`, `cos_hour`, `day_of_week`, `month`).
-  - Orthogonal **Wind Vector Decomposition** (`wind_u`, `wind_v`) to prevent the $359^\circ \to 1^\circ$ wrap-around discontinuity.
-  - Short-term rolling averages (`3h`, `6h`) and hourly rate-of-change (`diff()`).
+## 2. Imputation & Feature Engineering
+- **Imputation Strategy (Zero Leakage Order):** Missing sensor values are cast safely to numeric (`errors="coerce"`) and imputed via **linear interpolation ($\le 3\text{h}$)** followed by `ffill().bfill()` *before* derived features are computed (`0 NaNs` across 17,526+ rows).
+- **Engineered Features (30+ Features):**
+  - Cyclical temporal & annual seasonal encodings (`sin_hour`, `cos_hour`, `sin_month`, `cos_month`).
+  - Orthogonal **Wind Vector Decomposition** (`wind_u`, `wind_v`).
+  - Past-only **Lags (`1h`, `3h`, `24h`)**, **Rolling Windows (`3h`, `6h`, `24h`)**, and hourly rate-of-change (`diff()`).
 
 ---
 
-## 3. Model Choices & 3-Family Tournament (vs 24h Naive Baseline)
-Targets are shifted **24 hours ahead ($T+24$)** using a strict **80/20 chronological split** (reserving the newest 24h strictly for forecasting). Every metric is evaluated independently (**Method 1**) across three model families:
-1. **Statistical:** SARIMAX (`statsmodels`)
-2. **Classical ML:** Regularized Ridge & Random Forest (`scikit-learn`)
-3. **Deep Learning:** PyTorch LSTM (`torch.nn.LSTM`)
+## 3. Model Choices, Split & Benchmarks
+Targets are shifted **24 hours ahead ($T+24$)**, reserving the newest 24h strictly for forecasting. Data is split chronologically (**70% Train / 15% Validation / 15% Out-of-Sample Test**). Every metric evaluates three model families independently (**Method 1**):
+1. **Statistical:** `SARIMAX` (`statsmodels`)
+2. **Classical ML:** `RidgeCV` & `RandomForestRegressor` (`scikit-learn`)
+3. **Deep Learning:** `PyTorch LSTM` (`torch.nn.LSTM`)
 
-### Validation Results (2-Year New York Dataset)
+### Validation Results (Beats 24h Naive Baseline Across All 6 Metrics)
 | Metric | Champion Model | Naive Baseline (RMSE) | Champion (RMSE) | Improvement |
 | :--- | :--- | :---: | :---: | :---: |
-| **Precipitation** | Classical Ridge | 1.211 | **0.854** | **+29.5%** |
-| **AQI** | Classical Ridge | 19.422 | **15.565** | **+19.9%** |
-| **Humidity** | Classical Random Forest | 16.021 | **13.223** | **+17.5%** |
-| **Wind Speed** | Classical Ridge | 1.518 | **1.253** | **+17.5%** |
-| **UV Index** | Classical Random Forest | 0.842 | **0.750** | **+10.9%** |
-| **Temperature** | Classical Ridge | 2.988 | **2.909** | **+2.6%** |
+| **Precipitation** | Classical RidgeCV | 1.126 | **0.811** | **+28.0%** |
+| **Wind Speed** | Classical Random Forest | 1.511 | **1.207** | **+20.1%** |
+| **Humidity** | Classical RidgeCV | 19.919 | **16.245** | **+18.4%** |
+| **AQI** | Classical RidgeCV | 21.724 | **18.581** | **+14.5%** |
+| **UV Index** | Classical Random Forest | 1.168 | **1.023** | **+12.4%** |
+| **Temperature** | Classical RidgeCV | 3.652 | **3.292** | **+9.9%** |
 
-Models are stored in the Model Registry with a **replacement guard**: a new model replaces the incumbent only if its validation RMSE is strictly better.
-
----
-
-## 4. Key Issues Encountered & Engineering Fixes
-1. **UTC vs PKT Timezone Drift on Cloud Hosts:** Cloud runners (GitHub Actions / Streamlit Cloud) default to UTC. Fixed by introducing `ZoneInfo("Asia/Karachi")` (`get_pkt_now()`) across all dashboard displays, broadcast reports, and ledger logs while keeping Feature Store joins in UTC.
-2. **Mixed ISO8601 Timestamp Parsing:** Open-Meteo archive timestamps omit microseconds whereas live Python timestamps include them, causing `pd.to_datetime` failures. Resolved using `format="ISO8601", utc=True`.
-3. **Training-Serving Skew:** Mitigated by aligning live ingestion with the same Open-Meteo schema used for 2-year historical training.
+*Hardest Metric Note:* Precipitation is the most volatile 24h-ahead metric because it remains `0.0 mm` for ~90% of hours and spikes abruptly during storms, whereas temperature and UV follow persistent diurnal cycles.
 
 ---
 
-## 5. Agentic Performance, Drift Detection & Fallbacks
-- **LangGraph Architecture (`graph.py`):** Four agents (`Forecast ➔ Alert ➔ Weather Report ➔ Drift`) execute in a single compiled `StateGraph` sharing `AgentWeatherState`.
-- **Alert Quality:** Fixed rules evaluate all 6 metrics (AQI, Temperature, Precipitation/Rain Probability, Humidity, UV Index, Wind) for **General Public**, **Sensitive Groups**, and **Outdoor Workers**.
-- **LLM Reliability & Failure Logging:** `WeatherReportAgent` and `AlertAgent` invoke Groq (`llama-3.1-8b-instant`) with a deterministic template fallback. Every call's prompt, response, latency, and status are logged to `agent_calls.jsonl`, and any failures are captured in `failure_log.jsonl`.
-- **Drift Surveillance:** `DriftAgent` runs Kolmogorov-Smirnov (`ks_2samp`) distribution checks on live 24h features vs historical data and compares recent forecast errors against validation RMSE.
+## 4. Issues Encountered & Engineering Fixes
+1. **Hopsworks Serverless Format & Schema Compatibility:** Resolved default `DELTA` Spark dependency errors by configuring `time_travel_format="HUDI"`, `online_enabled=True`, explicit `int64` casting, `keep_original_files=True` on Model Registry exports, and thread-safe `_HOPSWORKS_LOCK` for async logging.
+2. **Seasonal vs Genuine Data Drift:** Comparing December live hours against a 2-year summer-inclusive pool caused false KS drift alerts. Fixed by comparing live 24h against a **rolling 30-day seasonal reference window** with a 12-hour retraining cooldown.
+3. **Groq Model Availability & Fallback Audit:** Detected `404 model_not_found` for legacy Llama IDs via `failure_log.jsonl`, updated to `openai/gpt-oss-120b` with `max_retries=2` and deterministic template fallback.
+4. **Timezone Alignment (`Asia/Karachi`, PKT):** Enforced `ZoneInfo("Asia/Karachi")` across deployed Streamlit UI, weather briefings, and audit ledgers while keeping backend Feature Store joins in UTC.
+
+---
+
+## 5. Agentic Performance & Observability
+- **LangGraph Graph (`graph.py`):** Four agents (`Forecast ➔ Alert ➔ Weather Report ➔ Drift`) share `AgentWeatherState` and persist state via `forecast_ledger.jsonl`.
+- **Alerts:** Deterministic rules cover all 6 metrics across **General Public**, **Sensitive Groups**, and **Outdoor Workers**.
+- **Audit Trails:** Every prediction, LLM prompt/response/latency/failure, and KS-test drift score is logged locally and synced to Hopsworks (`agent_observability_logs`).

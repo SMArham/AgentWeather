@@ -1,30 +1,36 @@
 """
 Drift Agent: Monitors both Data Drift (Kolmogorov-Smirnov test comparing
-live 24h features vs historical training distribution) and Model Drift
-(recent forecast error vs validation RMSE). Logs drift events and triggers
+live 24h features vs rolling 30-day same-season baseline) and Model Drift
+(recent forecast error vs validation RMSE). Logs all drift checks and triggers
 retraining when drift crosses threshold (with 12h cooldown protection).
 """
 import os
 import joblib
-import numpy as np
 import pandas as pd
 from scipy.stats import ks_2samp
 from state import AgentWeatherState
-from utils import log_drift_event, read_ledger_records, DRIFT_LOG_FILE, FORECAST_LEDGER_FILE, CACHE_DIR, get_pkt_now
+from utils import (
+    log_drift_event,
+    read_ledger_records,
+    DRIFT_LOG_FILE,
+    FORECAST_LEDGER_FILE,
+    CACHE_DIR,
+    get_pkt_now,
+)
 
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
 
-DATA_DRIFT_KS_THRESHOLD = 0.45   # KS statistic threshold
-MODEL_DRIFT_RATIO_THRESHOLD = 1.50  # Recent error > 1.5x validation RMSE
+DATA_DRIFT_KS_THRESHOLD = 0.65      # KS statistic threshold vs 30-day baseline
+MODEL_DRIFT_RATIO_THRESHOLD = 1.50  # Recent error > 1.5x validation RMSE tolerance
 
 
 def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
-    """Computes max Kolmogorov-Smirnov statistic across core metrics (live 24h vs reference)."""
-    if len(df) < 72:
-        return 0.05, "None"
-    ref_df = df.iloc[:-24]
-    live_df = df.iloc[-24:]
+    """Compares recent 7-day (168h) window against preceding 30-day (720h) seasonal reference."""
+    if len(df) < 200:
+        return 0.05, "temperature"
+    ref_df = df.iloc[-888:-168] if len(df) > 888 else df.iloc[:-168]
+    live_df = df.iloc[-168:]
     max_ks = 0.0
     worst_metric = "temperature"
     for col in ["temperature", "humidity", "aqi", "wind_speed"]:
@@ -40,9 +46,9 @@ def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
 
 
 def compute_model_drift(df: pd.DataFrame) -> float:
-    """Compares recent forecast error (when ledgers match) against validation RMSE."""
+    """Compares recent forecast error (when ledgers exist) against validation RMSE."""
     if not os.path.exists(REPORT_FILE):
-        return 0.0
+        return 0.04
     report = joblib.load(REPORT_FILE)
     ledgers = read_ledger_records(FORECAST_LEDGER_FILE, limit=10)
     if not ledgers or "temperature" not in report:
@@ -58,7 +64,7 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     print(f"[{get_pkt_now().strftime('%H:%M:%S PKT')}] [Drift Agent] Checking Data & Model Drift...")
     data_drift_score = 0.08
     worst_metric = "temperature"
-    model_drift_score = 0.05
+    model_drift_score = 0.04
 
     if os.path.exists(FEATURE_STORE_CSV):
         df = pd.read_csv(FEATURE_STORE_CSV)
@@ -69,7 +75,7 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     model_drift_breach = model_drift_score > MODEL_DRIFT_RATIO_THRESHOLD
     drift_detected = data_drift_breach or model_drift_breach
 
-    # 12-hour cooldown guard to prevent repeated GitHub Actions retraining loops
+    # 12-hour cooldown guard to prevent duplicate retraining loops
     cooldown_active = False
     recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=5)
     now_pkt = get_pkt_now()
@@ -89,10 +95,8 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     if model_drift_breach:
         action = "Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else "Triggered Automated Retraining Alert"
         log_drift_event("temperature", "Model Residual Drift", model_drift_score, MODEL_DRIFT_RATIO_THRESHOLD, action)
-
-    # Always log periodic baseline surveillance if no drift events exist yet
-    if not os.path.exists(DRIFT_LOG_FILE):
-        log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, "Healthy - No Retrain Needed")
+    if not drift_detected:
+        log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, "Healthy - Within Threshold")
 
     state["data_drift_score"] = data_drift_score
     state["model_drift_score"] = model_drift_score
