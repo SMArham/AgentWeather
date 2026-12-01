@@ -110,7 +110,12 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             forecasts[metric] = round(float(latest_row.get(metric, 25.0)), 2)
             
     forecasts["wind_deg"] = float(latest_row.get("wind_deg", 240.0))
-    
+    # Compute Rain Probability (%) from predicted precipitation & humidity
+    precip_val = forecasts.get("precipitation", 0.0)
+    hum_val = forecasts.get("humidity", 55.0)
+    rain_prob = min(98.0, max(5.0, round((precip_val * 35.0) + max(0.0, hum_val - 65.0) * 0.8, 0)))
+    forecasts["rain_probability"] = rain_prob
+
     # Generate 24-hour hourly trajectory curve
     df_trajectory = generate_24h_trajectory(latest_row, forecasts)
     
@@ -118,5 +123,5 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     log_forecast_ledger(city, forecasts)
     state["forecast"] = forecasts
     state["forecast_trajectory"] = df_trajectory.to_dict(orient="records")
-    state["timestamp"] = datetime.now(timezone.utc).isoformat()
+    state["timestamp"] = get_pkt_now().isoformat()
     return state

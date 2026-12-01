@@ -2,35 +2,27 @@
 python-dotenv>=1.0.0
 pydantic>=2.0.0
 requests>=2.31.0
-pyyaml>=6.0.1
+joblib>=1.3.0
 
 # Data Processing & Feature Store
 pandas>=2.0.0
 numpy>=1.24.0
 hopsworks>=3.7.0
 
-# Machine Learning & Time-Series
+# Machine Learning, Statistical & Deep Learning
 scikit-learn>=1.3.0
 statsmodels>=0.14.0
-prophet>=1.1.4
 torch>=2.0.0
-xgboost>=2.0.0
 
-# Model Explainability & Drift
+# Explainability & Drift
 shap>=0.44.0
-lime>=0.2.0.1
 scipy>=1.11.0
 
-# LLMs & Multi-Agent Layer
+# Multi-Agent Layer & LLMs
 langgraph>=0.2.0
-langchain>=0.2.0
 langchain-core>=0.2.0
 langchain-groq>=0.1.0
 
-# Web Application
+# Web Dashboard & Visualization
 streamlit>=1.35.0
 plotly>=5.20.0
-
-# Testing & Quality
-pytest>=8.0.0
-ruff>=0.4.0

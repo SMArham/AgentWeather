@@ -25,6 +25,7 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 FORECAST_LEDGER_FILE = os.path.join(LOG_DIR, "forecast_ledger.jsonl")
 AGENT_CALL_LOG_FILE = os.path.join(LOG_DIR, "agent_calls.jsonl")
+FAILURE_LOG_FILE = os.path.join(LOG_DIR, "failure_log.jsonl")
 DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
 
 def get_hopsworks_project():
@@ -205,9 +206,9 @@ def fetch_raw_aqicn(city: str = "Karachi", api_token: Optional[str] = None) -> D
     }
 
 def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
-    """Logs model forecasts to the Forecast Ledger."""
+    """Logs model forecasts to the Forecast Ledger in PKT."""
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": get_pkt_now().isoformat(),
         "city": city,
         "horizon": "24h",
         "predictions": forecast_dict
@@ -215,23 +216,28 @@ def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
     with open(FORECAST_LEDGER_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
-def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS") -> None:
-    """Logs LLM and agent decisions for auditability."""
+def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS", error: Optional[str] = None) -> None:
+    """Logs LLM and agent decisions; failed calls are also recorded in failure_log.jsonl."""
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": get_pkt_now().isoformat(),
         "agent": agent_name,
-        "prompt": prompt[:120],
-        "response": response[:160],
+        "prompt": prompt[:150],
+        "response": response[:200],
         "latency_sec": round(latency_sec, 3),
         "status": status
     }
+    if error:
+        record["error"] = str(error)[:200]
     with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+    if status != "SUCCESS":
+        with open(FAILURE_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
 
 def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str) -> None:
-    """Logs data or model drift alerts."""
+    """Logs data or model drift alerts in PKT."""
     record = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": get_pkt_now().isoformat(),
         "metric": metric,
         "drift_type": drift_type,
         "score": round(score, 4),

@@ -49,7 +49,10 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
             df[f"{col}_rolling_6h"] = df[col].rolling(window=6, min_periods=1).mean()
             df[f"{col}_rate_of_change"] = df[col].diff().fillna(0.0)
             
-    # 4. Imputation strategy: forward-fill then back-fill for missing sensor records
+    # 4. Documented Imputation Strategy:
+    # Short sensor gaps (<= 3h) interpolated linearly; boundary gaps filled via ffill/bfill.
+    numeric_cols = df.select_dtypes(include=[np.number]).columns
+    df[numeric_cols] = df[numeric_cols].interpolate(method="linear", limit=3)
     df = df.ffill().bfill()
     return df
 
