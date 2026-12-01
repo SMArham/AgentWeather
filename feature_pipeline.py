@@ -38,11 +38,11 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
     
-    # 1. Temporal cyclical features
-    df["hour"] = df["timestamp"].dt.hour
-    df["day"] = df["timestamp"].dt.day
-    df["month"] = df["timestamp"].dt.month
-    df["day_of_week"] = df["timestamp"].dt.dayofweek
+    # 1. Temporal cyclical features (explicit int64 for Hopsworks bigint compatibility)
+    df["hour"] = df["timestamp"].dt.hour.astype("int64")
+    df["day"] = df["timestamp"].dt.day.astype("int64")
+    df["month"] = df["timestamp"].dt.month.astype("int64")
+    df["day_of_week"] = df["timestamp"].dt.dayofweek.astype("int64")
     df["sin_hour"] = np.sin(2 * np.pi * df["hour"] / 24.0)
     df["cos_hour"] = np.cos(2 * np.pi * df["hour"] / 24.0)
     
@@ -162,9 +162,13 @@ def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -
                 name="agent_weather_features",
                 version=1,
                 primary_key=["timestamp", "city"],
-                description="6-metric engineered weather and AQI features"
+                description="6-metric engineered weather and AQI features",
+                online_enabled=True,
+                time_travel_format="HUDI",
             )
-            fg.insert(df_features.tail(24), write_options={"wait_for_job": False})
+            df_upload = df_features.tail(24).copy()
+            df_upload["timestamp"] = df_upload["timestamp"].astype(str)
+            fg.insert(df_upload, write_options={"wait_for_job": False})
             print("Hopsworks Feature Group synchronized.")
         except Exception as e:
             print(f"Hopsworks sync note: {e}")
@@ -173,4 +177,4 @@ def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -
     return df_features
 
 if __name__ == "__main__":
-    run_feature_pipeline("New York", force_backfill=True)
+    run_feature_pipeline("New York")

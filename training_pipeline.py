@@ -157,7 +157,7 @@ def run_training_pipeline(city: str = "New York"):
                     metrics=champ_scores,
                     description=f"Champion {champ_name} for {metric} (24h forecast)",
                 )
-                hw_model.save(model_save_path)
+                hw_model.save(model_save_path, keep_original_files=True)
             except Exception as e:
                 print(f"  [Hopsworks MR Note] {e}")
 

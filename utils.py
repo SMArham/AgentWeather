@@ -60,57 +60,73 @@ AGENT_CALL_LOG_FILE = os.path.join(LOG_DIR, "agent_calls.jsonl")
 FAILURE_LOG_FILE = os.path.join(LOG_DIR, "failure_log.jsonl")
 DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
 
+import threading
+
 _HOPSWORKS_PROJECT_CACHE = None
+_HOPSWORKS_OBS_FG_CACHE = None
+_HOPSWORKS_LOCK = threading.Lock()
 
 
 def get_hopsworks_project():
     """
-    Connects to Hopsworks Feature Store if API key is present (cached per process).
+    Connects to Hopsworks Feature Store if API key is present (thread-safe cached).
     Returns None if running locally without cloud credentials.
     """
     global _HOPSWORKS_PROJECT_CACHE
-    if _HOPSWORKS_PROJECT_CACHE is not None:
-        return _HOPSWORKS_PROJECT_CACHE
-    api_key = get_secret("HOPSWORKS_API_KEY")
-    project_name = get_secret("HOPSWORKS_PROJECT_NAME", "Agent_Weather1")
-    host = get_secret("HOPSWORKS_HOST", "eu-west.cloud.hopsworks.ai")
-    if not api_key:
-        return None
-    try:
-        import hopsworks
-        _HOPSWORKS_PROJECT_CACHE = hopsworks.login(
-            api_key_value=api_key,
-            project=project_name,
-            host=host,
-            port=443,
-        )
-        return _HOPSWORKS_PROJECT_CACHE
-    except Exception as e:
-        print(f"[Hopsworks] Running in local offline mode ({e}).")
-        return None
+    with _HOPSWORKS_LOCK:
+        if _HOPSWORKS_PROJECT_CACHE is not None:
+            return _HOPSWORKS_PROJECT_CACHE
+        api_key = get_secret("HOPSWORKS_API_KEY")
+        project_name = get_secret("HOPSWORKS_PROJECT_NAME", "Agent_Weather1")
+        host = get_secret("HOPSWORKS_HOST", "eu-west.cloud.hopsworks.ai")
+        if not api_key:
+            return None
+        try:
+            import hopsworks
+            _HOPSWORKS_PROJECT_CACHE = hopsworks.login(
+                api_key_value=api_key,
+                project=project_name,
+                host=host,
+                port=443,
+            )
+            return _HOPSWORKS_PROJECT_CACHE
+        except Exception as e:
+            print(f"[Hopsworks] Running in local offline mode ({e}).")
+            return None
 
 
 def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
-    """Stores observability logs in unified Hopsworks Feature Group when connected."""
-    project = get_hopsworks_project()
-    if not project:
+    """Asynchronously stores observability logs in unified Hopsworks Feature Group without blocking UI."""
+    if not get_secret("HOPSWORKS_API_KEY"):
         return
-    try:
-        fs = project.get_feature_store()
-        fg = fs.get_or_create_feature_group(
-            name="agent_observability_logs",
-            version=1,
-            primary_key=["timestamp", "log_type"],
-            description="Unified Forecast Ledger, Agent Call Log, Failure Log, and Drift Log",
-        )
-        row = {
-            "timestamp": str(record.get("timestamp", get_pkt_now().isoformat())),
-            "log_type": log_type,
-            "payload": json.dumps(record),
-        }
-        fg.insert(pd.DataFrame([row]), write_options={"wait_for_job": False})
-    except Exception:
-        pass
+
+    def _worker():
+        global _HOPSWORKS_OBS_FG_CACHE
+        try:
+            project = get_hopsworks_project()
+            if not project:
+                return
+            with _HOPSWORKS_LOCK:
+                if _HOPSWORKS_OBS_FG_CACHE is None:
+                    fs = project.get_feature_store()
+                    _HOPSWORKS_OBS_FG_CACHE = fs.get_or_create_feature_group(
+                        name="agent_observability_logs",
+                        version=1,
+                        primary_key=["timestamp", "log_type"],
+                        description="Unified Forecast Ledger, Agent Call Log, Failure Log, and Drift Log",
+                        online_enabled=True,
+                        time_travel_format="HUDI",
+                    )
+                row = {
+                    "timestamp": str(record.get("timestamp", get_pkt_now().isoformat())),
+                    "log_type": log_type,
+                    "payload": json.dumps(record),
+                }
+                _HOPSWORKS_OBS_FG_CACHE.insert(pd.DataFrame([row]), write_options={"wait_for_job": False})
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 CITY_COORDS = {
     "New York": (40.7128, -74.0060),
