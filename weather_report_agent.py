@@ -2,12 +2,11 @@
 Weather Report Agent - Step 1 Implementation
 Synthesizes forecasts and active hazard alerts into a broadcast weather report.
 """
-from datetime import datetime
 from state import AgentWeatherState
-from utils import log_agent_call
+from utils import log_agent_call, get_pkt_now
 
 def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
-    city = state.get("city", "Karachi")
+    city = state.get("city", "New York")
     forecast = state.get("forecast", {})
     alerts = state.get("alerts", [])
     
@@ -19,7 +18,7 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
     precip = forecast.get("precipitation", 0.0)
     
     report_text = f"""### 🎙️ 24-Hour Weather & Environmental Briefing: {city}
-**Broadcast Date:** {datetime.now().strftime('%d %B %Y, %I:%M %p')}
+**Broadcast Date:** {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}
 
 Over the next 24 hours, **{city}** will experience an average temperature of **{temp:.1f}°C** with relative humidity hovering near **{hum:.0f}%**. 
 The coastal sea breeze will blow from the **South-West ({wind_deg:.0f}°) at {wind:.1f} m/s**, providing afternoon ventilation.

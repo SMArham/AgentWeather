@@ -10,7 +10,7 @@ import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone
 from state import AgentWeatherState
-from utils import log_forecast_ledger, CACHE_DIR
+from utils import log_forecast_ledger, get_pkt_now, CACHE_DIR
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
@@ -20,10 +20,10 @@ TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "p
 
 def generate_24h_trajectory(latest_row: pd.Series, scalar_forecasts: dict) -> pd.DataFrame:
     """
-    Constructs an hourly 24-hour trajectory curve for Karachi incorporating
-    diurnal solar oscillations, traffic peak hours, and coastal wind dynamics.
+    Constructs an hourly 24-hour trajectory curve incorporating
+    diurnal solar oscillations, traffic peak hours, and wind dynamics.
     """
-    now = datetime.now(timezone.utc)
+    now = get_pkt_now()
     trajectory = []
     
     current_temp = float(latest_row.get("temperature", 28.0))

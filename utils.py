@@ -6,9 +6,16 @@ import json
 import math
 import random
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Dict, Any, List, Optional
 import pandas as pd
 import numpy as np
+
+PKT = ZoneInfo("Asia/Karachi")
+
+def get_pkt_now() -> datetime:
+    """Returns current timezone-aware datetime in Pakistan Standard Time (UTC+05:00)."""
+    return datetime.now(PKT)
 
 BASE_DIR = os.path.dirname(__file__)
 LOG_DIR = os.path.join(BASE_DIR, "logs")
