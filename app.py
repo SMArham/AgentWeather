@@ -55,8 +55,12 @@ refresh_btn = st.sidebar.button("🔄 Execute LangGraph Agent Cycle", use_contai
 
 if refresh_btn or "agent_state" not in st.session_state or st.session_state.get("active_city") != selected_city:
     with st.spinner(f"Running LangGraph StateGraph for {selected_city} (Forecast ➔ Alert ➔ Report ➔ Drift)..."):
-        st.session_state["agent_state"] = run_agentweather_graph(selected_city)
-        st.session_state["active_city"] = selected_city
+        try:
+            st.session_state["agent_state"] = run_agentweather_graph(selected_city)
+            st.session_state["active_city"] = selected_city
+        except Exception as e:
+            st.error(f"Pipeline execution error: {e}")
+            st.stop()
 
 state = st.session_state["agent_state"]
 forecast = state.get("forecast", {})

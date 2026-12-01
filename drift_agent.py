@@ -29,10 +29,13 @@ def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
     worst_metric = "temperature"
     for col in ["temperature", "humidity", "aqi", "wind_speed"]:
         if col in df.columns:
-            stat, _ = ks_2samp(ref_df[col].dropna(), live_df[col].dropna())
-            if stat > max_ks:
-                max_ks = float(stat)
-                worst_metric = col
+            ref_s = ref_df[col].dropna()
+            live_s = live_df[col].dropna()
+            if len(ref_s) >= 5 and len(live_s) >= 5:
+                stat, _ = ks_2samp(ref_s, live_s)
+                if stat > max_ks:
+                    max_ks = float(stat)
+                    worst_metric = col
     return round(max_ks, 4), worst_metric
 
 
@@ -66,10 +69,26 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     model_drift_breach = model_drift_score > MODEL_DRIFT_RATIO_THRESHOLD
     drift_detected = data_drift_breach or model_drift_breach
 
+    # 12-hour cooldown guard to prevent repeated GitHub Actions retraining loops
+    cooldown_active = False
+    recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=5)
+    now_pkt = get_pkt_now()
+    for ev in reversed(recent_drifts):
+        if "Triggered Automated Retraining" in ev.get("action", ""):
+            try:
+                ev_time = pd.to_datetime(ev["timestamp"]).tz_convert(now_pkt.tzinfo)
+                if (now_pkt - ev_time).total_seconds() < 12 * 3600:
+                    cooldown_active = True
+                    break
+            except Exception:
+                pass
+
     if data_drift_breach:
-        log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, "Triggered Automated Retraining Alert")
+        action = "Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else "Triggered Automated Retraining Alert"
+        log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, action)
     if model_drift_breach:
-        log_drift_event("temperature", "Model Residual Drift", model_drift_score, MODEL_DRIFT_RATIO_THRESHOLD, "Triggered Automated Retraining Alert")
+        action = "Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else "Triggered Automated Retraining Alert"
+        log_drift_event("temperature", "Model Residual Drift", model_drift_score, MODEL_DRIFT_RATIO_THRESHOLD, action)
 
     # Always log periodic baseline surveillance if no drift events exist yet
     if not os.path.exists(DRIFT_LOG_FILE):

@@ -29,10 +29,12 @@ TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "p
 
 
 def evaluate_metrics(y_true, y_pred):
-    """Computes RMSE, MAE, and R2 scores."""
-    rmse = root_mean_squared_error(y_true, y_pred)
-    mae = mean_absolute_error(y_true, y_pred)
-    r2 = r2_score(y_true, y_pred)
+    """Computes RMSE, MAE, and R2 scores with edge-case guards."""
+    y_t = np.asarray(y_true, dtype=float)
+    y_p = np.asarray(y_pred, dtype=float)
+    rmse = root_mean_squared_error(y_t, y_p)
+    mae = mean_absolute_error(y_t, y_p)
+    r2 = r2_score(y_t, y_p) if len(y_t) >= 2 and np.var(y_t) > 1e-9 else 0.0
     return {
         "rmse": round(float(rmse), 3),
         "mae": round(float(mae), 3),
@@ -73,6 +75,10 @@ def run_training_pipeline(city: str = "New York"):
         # Newest 24 hours have no target yet -> excluded from training/validation
         X_all = df.loc[valid_mask, features].fillna(0.0)
         y_all = target_series.loc[valid_mask]
+
+        if len(X_all) < 30:
+            print(f"[{metric.upper()}] Skipped: insufficient records ({len(X_all)} < 30).")
+            continue
 
         # Chronological Time-based split (80% Train, 20% Validation)
         split_point = int(len(X_all) * 0.8)
@@ -116,11 +122,14 @@ def run_training_pipeline(city: str = "New York"):
             if naive_scores["rmse"] > 0 else 0.0
         )
 
-        # Model Registry Replacement Guard: only replace if strictly better (or if no model exists yet)
+        # Model Registry Replacement Guard:
+        # Replace if no model exists, city changed, or new model beats incumbent on validation RMSE
         model_save_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
-        prev_rmse = existing_report.get(metric, {}).get("champion_scores", {}).get("rmse", float("inf"))
+        prev_meta = existing_report.get(metric, {})
+        prev_city = prev_meta.get("city", city)
+        prev_rmse = prev_meta.get("champion_scores", {}).get("rmse", float("inf"))
         replaced = False
-        if not os.path.exists(model_save_path) or champ_scores["rmse"] <= prev_rmse:
+        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] <= prev_rmse:
             joblib.dump(champ_model, model_save_path)
             replaced = True
 
@@ -139,6 +148,7 @@ def run_training_pipeline(city: str = "New York"):
                 print(f"  [Hopsworks MR Note] {e}")
 
         tournament_results[metric] = {
+            "city": city,
             "champion_model": champ_name,
             "champion_scores": champ_scores,
             "naive_baseline_scores": naive_scores,

@@ -26,8 +26,17 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     if not pd.api.types.is_datetime64_any_dtype(df["timestamp"]):
         df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
-    
+
+    # Deduplicate same timestamp+city to prevent rolling-window distortion on retries
+    if "city" in df.columns:
+        df = df.drop_duplicates(subset=["timestamp", "city"], keep="last")
     df = df.sort_values("timestamp").reset_index(drop=True)
+
+    # Force numeric types safely before interpolation (handles JSON nulls/strings)
+    core_numeric = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "wind_deg", "precipitation"]
+    for col in core_numeric:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
     
     # 1. Temporal cyclical features
     df["hour"] = df["timestamp"].dt.hour
