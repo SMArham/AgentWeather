@@ -32,6 +32,17 @@ def get_secret(key: str, default: Optional[str] = None) -> Optional[str]:
     return default
 
 
+def configure_langsmith() -> None:
+    """Propagates LangSmith tracing credentials from .env or st.secrets to os.environ."""
+    ls_key = get_secret("LANGSMITH_API_KEY")
+    if ls_key:
+        os.environ.setdefault("LANGSMITH_TRACING", "true")
+        os.environ.setdefault("LANGSMITH_ENDPOINT", get_secret("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"))
+        os.environ.setdefault("LANGSMITH_PROJECT", get_secret("LANGSMITH_PROJECT", "weather-agent"))
+        os.environ.setdefault("LANGSMITH_API_KEY", ls_key)
+
+
+configure_langsmith()
 PKT = ZoneInfo("Asia/Karachi")
 
 def get_pkt_now() -> datetime:
@@ -61,7 +72,7 @@ def get_hopsworks_project():
     if _HOPSWORKS_PROJECT_CACHE is not None:
         return _HOPSWORKS_PROJECT_CACHE
     api_key = get_secret("HOPSWORKS_API_KEY")
-    project_name = get_secret("HOPSWORKS_PROJECT_NAME", "AgentWeather")
+    project_name = get_secret("HOPSWORKS_PROJECT_NAME", "Agent_Weather1")
     host = get_secret("HOPSWORKS_HOST", "eu-west.cloud.hopsworks.ai")
     if not api_key:
         return None

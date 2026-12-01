@@ -45,11 +45,25 @@ def evaluate_metrics(y_true, y_pred):
 def run_training_pipeline(city: str = "New York"):
     """Executes 3-family model tournament per metric and updates Model Registry safely."""
     print(f"[{get_pkt_now().strftime('%Y-%m-%d %H:%M:%S PKT')}] Starting 3-Family Model Training Pipeline...")
-    if not os.path.exists(FEATURE_STORE_CSV):
-        from feature_pipeline import run_feature_pipeline
-        run_feature_pipeline(city)
+    df = None
+    project = get_hopsworks_project()
+    if project:
+        try:
+            fs = project.get_feature_store()
+            fg = fs.get_feature_group(name="agent_weather_features", version=1)
+            df_hw = fg.read()
+            if df_hw is not None and len(df_hw) >= 100:
+                df = df_hw
+                print(f"Loaded {len(df)} training rows directly from Hopsworks Feature Store.")
+        except Exception as e:
+            print(f"[Hopsworks Read Note] {e}. Falling back to local Feature Store cache.")
 
-    df = pd.read_csv(FEATURE_STORE_CSV)
+    if df is None:
+        if not os.path.exists(FEATURE_STORE_CSV):
+            from feature_pipeline import run_feature_pipeline
+            run_feature_pipeline(city)
+        df = pd.read_csv(FEATURE_STORE_CSV)
+
     df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
     df = df.sort_values("timestamp").reset_index(drop=True)
 

@@ -164,7 +164,7 @@ def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -
                 primary_key=["timestamp", "city"],
                 description="6-metric engineered weather and AQI features"
             )
-            fg.insert(df_features.tail(24))
+            fg.insert(df_features.tail(24), write_options={"wait_for_job": False})
             print("Hopsworks Feature Group synchronized.")
         except Exception as e:
             print(f"Hopsworks sync note: {e}")
