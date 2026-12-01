@@ -62,11 +62,17 @@ def get_hopsworks_project():
         return _HOPSWORKS_PROJECT_CACHE
     api_key = get_secret("HOPSWORKS_API_KEY")
     project_name = get_secret("HOPSWORKS_PROJECT_NAME", "AgentWeather")
+    host = get_secret("HOPSWORKS_HOST", "eu-west.cloud.hopsworks.ai")
     if not api_key:
         return None
     try:
         import hopsworks
-        _HOPSWORKS_PROJECT_CACHE = hopsworks.login(api_key_value=api_key, project=project_name)
+        _HOPSWORKS_PROJECT_CACHE = hopsworks.login(
+            api_key_value=api_key,
+            project=project_name,
+            host=host,
+            port=443,
+        )
         return _HOPSWORKS_PROJECT_CACHE
     except Exception as e:
         print(f"[Hopsworks] Running in local offline mode ({e}).")
@@ -190,6 +196,8 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
             res = requests.get(url, timeout=8)
             if res.status_code == 200:
                 d = res.json()
+                om_live = fetch_open_meteo_live(city)
+                live_uv = om_live["uv_index"] if om_live else max(0.0, round(8.0 * max(0.0, math.sin((get_pkt_now().hour - 6) * math.pi / 12)), 1))
                 return {
                     "source": "OpenWeather_Live",
                     "temperature": float(d["main"]["temp"]),
@@ -197,7 +205,7 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
                     "wind_speed": float(d["wind"]["speed"]),
                     "wind_deg": float(d["wind"].get("deg", 230.0)),
                     "precipitation": float(d.get("rain", {}).get("1h", 0.0)),
-                    "uv_index": 5.0,
+                    "uv_index": float(live_uv),
                     "timestamp": datetime.now(timezone.utc).isoformat()
                 }
         except Exception:

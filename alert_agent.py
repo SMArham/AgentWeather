@@ -102,7 +102,7 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
         prompt = f"Summarize these {len(alerts)} weather hazard alerts for {city} concisely for public safety: {alerts}"
         try:
             from langchain_groq import ChatGroq
-            llm = ChatGroq(model="llama-3.1-8b-instant", api_key=groq_key, temperature=0.2, timeout=8)
+            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2, timeout=12)
             resp = llm.invoke(prompt)
             log_agent_call("AlertAgent", prompt, resp.content, time.time() - t0, status="SUCCESS")
         except Exception as e:
