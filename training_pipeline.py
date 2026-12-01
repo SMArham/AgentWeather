@@ -14,7 +14,7 @@ import pandas as pd
 from datetime import datetime
 from sklearn.metrics import root_mean_squared_error, mean_absolute_error, r2_score
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import RidgeCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from models_zoo import SarimaxForecaster, PyTorchLSTMRegressor
@@ -50,7 +50,7 @@ def run_training_pipeline(city: str = "New York"):
     if project:
         try:
             fs = project.get_feature_store()
-            fg = fs.get_feature_group(name="agent_weather_features", version=1)
+            fg = fs.get_feature_group(name="agent_weather_features", version=3)
             df_hw = fg.read()
             if df_hw is not None and len(df_hw) >= 100:
                 df = df_hw
@@ -68,10 +68,16 @@ def run_training_pipeline(city: str = "New York"):
     df = df.sort_values("timestamp").reset_index(drop=True)
 
     feature_cols = [
-        "temperature", "humidity", "aqi", "uv_index", "wind_speed",
-        "sin_hour", "cos_hour", "wind_u", "wind_v",
-        "temperature_rolling_3h", "humidity_rolling_3h", "aqi_rolling_3h",
-        "temperature_rate_of_change",
+        "temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation",
+        "sin_hour", "cos_hour", "sin_month", "cos_month", "wind_u", "wind_v",
+        "temperature_lag_1h", "temperature_lag_3h", "temperature_lag_24h",
+        "humidity_lag_1h", "humidity_lag_24h",
+        "aqi_lag_1h", "aqi_lag_3h", "aqi_lag_24h",
+        "temperature_rolling_3h", "temperature_rolling_24h",
+        "humidity_rolling_3h", "humidity_rolling_24h",
+        "aqi_rolling_3h", "aqi_rolling_24h",
+        "wind_speed_rolling_6h", "precipitation_rolling_6h",
+        "temperature_rate_of_change", "aqi_rate_of_change",
     ]
     features = [c for c in feature_cols if c in df.columns]
 
@@ -86,30 +92,35 @@ def run_training_pipeline(city: str = "New York"):
         target_series = df[metric].shift(-horizon)
         valid_mask = target_series.notna()
 
-        # Newest 24 hours have no target yet -> excluded from training/validation
+        # Newest 24 hours have no target yet -> excluded from training/validation/test
         X_all = df.loc[valid_mask, features].fillna(0.0)
         y_all = target_series.loc[valid_mask]
 
-        if len(X_all) < 30:
-            print(f"[{metric.upper()}] Skipped: insufficient records ({len(X_all)} < 30).")
+        if len(X_all) < 50:
+            print(f"[{metric.upper()}] Skipped: insufficient records ({len(X_all)} < 50).")
             continue
 
-        # Chronological Time-based split (80% Train, 20% Validation)
-        split_point = int(len(X_all) * 0.8)
-        X_train, X_val = X_all.iloc[:split_point], X_all.iloc[split_point:]
-        y_train, y_val = y_all.iloc[:split_point], y_all.iloc[split_point:]
+        # 3-Way Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test
+        n = len(X_all)
+        train_end = int(n * 0.70)
+        val_end = int(n * 0.85)
+        X_train, y_train = X_all.iloc[:train_end], y_all.iloc[:train_end]
+        X_val, y_val = X_all.iloc[train_end:val_end], y_all.iloc[train_end:val_end]
+        X_test, y_test = X_all.iloc[val_end:], y_all.iloc[val_end:]
 
         # Naive Baseline: 24h prior observed value
-        y_naive = df.loc[valid_mask, metric].iloc[split_point:]
+        y_naive = df.loc[valid_mask, metric].iloc[train_end:val_end]
         naive_scores = evaluate_metrics(y_val, y_naive)
+        y_naive_test = df.loc[valid_mask, metric].iloc[val_end:]
+        naive_test_scores = evaluate_metrics(y_test, y_naive_test)
 
         # Family 1: Statistical (SARIMAX)
         m_sarimax = SarimaxForecaster(order=(1, 0, 1))
         m_sarimax.fit(X_train, y_train)
         sarimax_scores = evaluate_metrics(y_val, m_sarimax.predict(X_val))
 
-        # Family 2: Classical ML (Ridge + Random Forest)
-        m_ridge = make_pipeline(StandardScaler(), Ridge(alpha=1.0))
+        # Family 2: Classical ML (Regularized RidgeCV + Random Forest)
+        m_ridge = make_pipeline(StandardScaler(), RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 1000.0]))
         m_ridge.fit(X_train, y_train)
         ridge_scores = evaluate_metrics(y_val, m_ridge.predict(X_val))
 
@@ -161,11 +172,15 @@ def run_training_pipeline(city: str = "New York"):
             except Exception as e:
                 print(f"  [Hopsworks MR Note] {e}")
 
+        test_scores = evaluate_metrics(y_test, champ_model.predict(X_test))
+
         tournament_results[metric] = {
             "city": city,
             "champion_model": champ_name,
             "champion_scores": champ_scores,
             "naive_baseline_scores": naive_scores,
+            "test_scores": test_scores,
+            "naive_test_scores": naive_test_scores,
             "all_families": {
                 "Statistical (SARIMAX)": sarimax_scores,
                 "Classical (Ridge)": ridge_scores,
@@ -179,10 +194,10 @@ def run_training_pipeline(city: str = "New York"):
         }
 
         print(
-            f"[{metric.upper()}] Naive RMSE: {naive_scores['rmse']} | "
+            f"[{metric.upper()}] Naive Val: {naive_scores['rmse']} | "
             f"SARIMAX: {sarimax_scores['rmse']} | Ridge: {ridge_scores['rmse']} | "
             f"RF: {rf_scores['rmse']} | LSTM: {lstm_scores['rmse']} "
-            f"==> Champion: {champ_name} (+{improvement}%)"
+            f"==> Champion: {champ_name} (+{improvement}%) | Out-of-Sample Test RMSE: {test_scores['rmse']} (Naive: {naive_test_scores['rmse']})"
         )
 
     joblib.dump(tournament_results, REPORT_FILE)

@@ -59,7 +59,7 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
     if groq_key:
         try:
             from langchain_groq import ChatGroq
-            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3, timeout=15)
+            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3, timeout=15, max_retries=2)
             resp = llm.invoke(prompt)
             report_text = resp.content
             log_agent_call("WeatherReportAgent", prompt, report_text, time.time() - t0, status="SUCCESS")

@@ -40,8 +40,9 @@ def _get_shap_values(metric: str, sample_size: int = 80):
     except Exception:
         if hasattr(model, "feature_importances_"):
             vals = np.asarray(model.feature_importances_)
-        elif hasattr(model, "named_steps") and "ridge" in model.named_steps:
-            vals = np.asarray(model.named_steps["ridge"].coef_)
+        elif hasattr(model, "named_steps") and ("ridge" in model.named_steps or "ridgecv" in model.named_steps):
+            step = model.named_steps.get("ridgecv") or model.named_steps.get("ridge")
+            vals = np.asarray(step.coef_)
         elif hasattr(model, "coef_"):
             vals = np.asarray(model.coef_)
         else:

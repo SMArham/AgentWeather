@@ -41,6 +41,7 @@ credentials.json
 *.pptx
 *.ppt
 *.doc
+Core Concepts Behind an Agentic Forecasting System.md
 
 # Hopsworks & Model artifacts & Local Cache
 *.joblib

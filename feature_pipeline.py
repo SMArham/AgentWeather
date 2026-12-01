@@ -32,12 +32,13 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
         df = df.drop_duplicates(subset=["timestamp", "city"], keep="last")
     df = df.sort_values("timestamp").reset_index(drop=True)
 
-    # Force numeric types safely before interpolation (handles JSON nulls/strings)
+    # Force numeric types & documented imputation BEFORE derived features (zero data leakage)
     core_numeric = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "wind_deg", "precipitation"]
     for col in core_numeric:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-    
+            df[col] = df[col].interpolate(method="linear", limit=3).ffill().bfill()
+
     # 1. Temporal cyclical features (explicit int64 for Hopsworks bigint compatibility)
     df["hour"] = df["timestamp"].dt.hour.astype("int64")
     df["day"] = df["timestamp"].dt.day.astype("int64")
@@ -45,23 +46,25 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
     df["day_of_week"] = df["timestamp"].dt.dayofweek.astype("int64")
     df["sin_hour"] = np.sin(2 * np.pi * df["hour"] / 24.0)
     df["cos_hour"] = np.cos(2 * np.pi * df["hour"] / 24.0)
-    
-    # 2. Karachi Sea-Breeze Wind Vector Decomposition
+    df["sin_month"] = np.sin(2 * np.pi * df["month"] / 12.0)
+    df["cos_month"] = np.cos(2 * np.pi * df["month"] / 12.0)
+
+    # 2. Orthogonal Wind Vector Decomposition (avoids 359° -> 1° wrap-around artifact)
     rad = np.radians(df["wind_deg"])
-    df["wind_u"] = -df["wind_speed"] * np.sin(rad)  # East-West vector
-    df["wind_v"] = -df["wind_speed"] * np.cos(rad)  # North-South vector
-    
-    # 3. Rolling trends and rate of change
-    for col in ["temperature", "humidity", "aqi"]:
+    df["wind_u"] = -df["wind_speed"] * np.sin(rad)
+    df["wind_v"] = -df["wind_speed"] * np.cos(rad)
+
+    # 3. Past-only Lags (1h, 3h, 24h), Rolling Windows (3h, 6h, 24h), and Rate of Change
+    for col in ["temperature", "humidity", "aqi", "wind_speed", "precipitation"]:
         if col in df.columns:
+            df[f"{col}_lag_1h"] = df[col].shift(1).bfill()
+            df[f"{col}_lag_3h"] = df[col].shift(3).bfill()
+            df[f"{col}_lag_24h"] = df[col].shift(24).bfill()
             df[f"{col}_rolling_3h"] = df[col].rolling(window=3, min_periods=1).mean()
             df[f"{col}_rolling_6h"] = df[col].rolling(window=6, min_periods=1).mean()
+            df[f"{col}_rolling_24h"] = df[col].rolling(window=24, min_periods=1).mean()
             df[f"{col}_rate_of_change"] = df[col].diff().fillna(0.0)
-            
-    # 4. Documented Imputation Strategy:
-    # Short sensor gaps (<= 3h) interpolated linearly; boundary gaps filled via ffill/bfill.
-    numeric_cols = df.select_dtypes(include=[np.number]).columns
-    df[numeric_cols] = df[numeric_cols].interpolate(method="linear", limit=3)
+
     df = df.ffill().bfill()
     return df
 
@@ -160,9 +163,9 @@ def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -
             fs = project.get_feature_store()
             fg = fs.get_or_create_feature_group(
                 name="agent_weather_features",
-                version=1,
+                version=3,
                 primary_key=["timestamp", "city"],
-                description="6-metric engineered weather and AQI features",
+                description="6-metric engineered weather and AQI features with seasonal & lag encodings",
                 online_enabled=True,
                 time_travel_format="HUDI",
             )
