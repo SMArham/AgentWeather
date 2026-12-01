@@ -6,7 +6,7 @@ Logs prompt, response, latency, status, and failures.
 import os
 import time
 from state import AgentWeatherState
-from utils import log_agent_call, get_pkt_now
+from utils import log_agent_call, get_pkt_now, get_secret
 
 
 def _deterministic_report(city: str, forecast: dict, alerts: list) -> str:
@@ -49,7 +49,7 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
     alerts = state.get("alerts", [])
 
     t0 = time.time()
-    groq_key = os.getenv("GROQ_API_KEY")
+    groq_key = get_secret("GROQ_API_KEY")
     prompt = (
         f"Write a crisp, broadcast-news style 24-hour weather report for {city}. "
         f"Forecast: {forecast}. Active Alerts: {alerts}. "

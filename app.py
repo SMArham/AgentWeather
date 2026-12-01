@@ -15,7 +15,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from graph import run_agentweather_graph
-from explainability import compute_shap_importance
+from explainability import compute_shap_importance, compute_local_shap_explanation
 from eda import (
     get_eda_dataset,
     compute_summary_statistics,
@@ -170,37 +170,60 @@ with tab_tournament:
 
 with tab_xai:
     st.subheader("🔬 Exploratory Data Analysis & SHAP Explainability")
-    df_eda = get_eda_dataset()
+    try:
+        df_eda = get_eda_dataset()
 
-    col_e1, col_e2 = st.columns(2)
-    with col_e1:
-        st.markdown("**1. Descriptive Statistics (2-Year Dataset)**")
-        st.dataframe(compute_summary_statistics(df_eda), use_container_width=True)
-    with col_e2:
-        st.markdown("**2. Feature Correlation Heatmap**")
-        corr = compute_correlation_matrix(df_eda)
-        fig_corr = px.imshow(corr, text_auto=True, color_continuous_scale="RdBu_r", aspect="auto")
-        st.plotly_chart(fig_corr, use_container_width=True)
+        col_e1, col_e2 = st.columns(2)
+        with col_e1:
+            st.markdown("**1. Descriptive Statistics (2-Year Dataset)**")
+            st.dataframe(compute_summary_statistics(df_eda), use_container_width=True)
+        with col_e2:
+            st.markdown("**2. Feature Correlation Heatmap**")
+            corr = compute_correlation_matrix(df_eda)
+            fig_corr = px.imshow(corr, text_auto=True, color_continuous_scale="RdBu_r", aspect="auto")
+            st.plotly_chart(fig_corr, use_container_width=True)
 
-    st.divider()
-    st.markdown("**3. SHAP Feature Importance Explanation**")
-    shap_metric = st.selectbox("Select Metric for SHAP Explanation:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"])
-    shap_df = compute_shap_importance(shap_metric)
-    if not shap_df.empty:
-        fig_shap = px.bar(
-            shap_df.head(8).iloc[::-1],
-            x="Mean |SHAP Value|",
-            y="Feature",
-            orientation="h",
-            title=f"Top Driving Features for {shap_metric.upper()} (SHAP Attribution)",
-            color="Mean |SHAP Value|",
-            color_continuous_scale="Viridis",
-        )
-        st.plotly_chart(fig_shap, use_container_width=True)
+        st.markdown("**3. Metric Distribution Explorer**")
+        dist_metric = st.selectbox("Inspect Distribution for Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_dist")
+        fig_hist = px.histogram(df_eda.tail(2000), x=dist_metric, nbins=35, title=f"Historical Distribution: {dist_metric.upper()}", color_discrete_sequence=["#38bdf8"])
+        st.plotly_chart(fig_hist, use_container_width=True)
 
-    st.markdown("**4. Diurnal Cycle Profile (Hourly Averages)**")
-    diurnal_df = compute_diurnal_profiles(df_eda)
-    st.line_chart(diurnal_df[["temperature", "humidity", "wind_speed"]])
+        st.divider()
+        st.markdown("**4. SHAP Model Explainability (Global & Local Attribution)**")
+        shap_metric = st.selectbox("Select Metric for SHAP Explanation:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_sel")
+        s_col1, s_col2 = st.columns(2)
+        with s_col1:
+            shap_df = compute_shap_importance(shap_metric)
+            if not shap_df.empty:
+                fig_shap = px.bar(
+                    shap_df.head(8).iloc[::-1],
+                    x="Mean |SHAP Value|",
+                    y="Feature",
+                    orientation="h",
+                    title=f"Global Feature Importance ({shap_metric.upper()})",
+                    color="Mean |SHAP Value|",
+                    color_continuous_scale="Viridis",
+                )
+                st.plotly_chart(fig_shap, use_container_width=True)
+        with s_col2:
+            local_df = compute_local_shap_explanation(shap_metric)
+            if not local_df.empty:
+                fig_local = px.bar(
+                    local_df.head(8).iloc[::-1],
+                    x="SHAP Contribution",
+                    y="Feature",
+                    orientation="h",
+                    title=f"Latest Forecast Local Push ({shap_metric.upper()})",
+                    color="SHAP Contribution",
+                    color_continuous_scale="RdBu",
+                )
+                st.plotly_chart(fig_local, use_container_width=True)
+
+        st.markdown("**5. Diurnal Cycle Profile (Hourly Averages)**")
+        diurnal_df = compute_diurnal_profiles(df_eda)
+        st.line_chart(diurnal_df[["temperature", "humidity", "wind_speed"]])
+    except Exception as e:
+        st.warning(f"EDA/SHAP calculation paused: {e}")
 
 with tab_obs:
     st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")

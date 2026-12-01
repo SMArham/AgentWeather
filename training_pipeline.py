@@ -99,12 +99,12 @@ def run_training_pipeline(city: str = "New York"):
         m_ridge.fit(X_train, y_train)
         ridge_scores = evaluate_metrics(y_val, m_ridge.predict(X_val))
 
-        m_rf = RandomForestRegressor(n_estimators=50, max_depth=8, random_state=42, n_jobs=-1)
+        m_rf = RandomForestRegressor(n_estimators=35, max_depth=8, random_state=42, n_jobs=-1)
         m_rf.fit(X_train, y_train)
         rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val))
 
         # Family 3: Deep Learning (PyTorch LSTM)
-        m_lstm = PyTorchLSTMRegressor(hidden_dim=32, epochs=25, lr=0.01)
+        m_lstm = PyTorchLSTMRegressor(hidden_dim=32, epochs=15, lr=0.01)
         m_lstm.fit(X_train, y_train)
         lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val))
 

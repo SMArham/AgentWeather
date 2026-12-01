@@ -32,8 +32,9 @@ jobs:
           HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
         run: python feature_pipeline.py
 
-      - name: Run LangGraph Multi-Agent Cycle
+      - name: Run LangGraph Multi-Agent Cycle (with Drift Retrain Trigger)
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
-        run: python graph.py
+          HOPSWORKS_PROJECT_NAME: ${{ secrets.HOPSWORKS_PROJECT_NAME }}
+        run: python graph.py --retrain-on-drift

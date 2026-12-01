@@ -7,7 +7,7 @@ Supports optional Groq LLM advisory enrichment with deterministic fallback.
 import os
 import time
 from state import AgentWeatherState
-from utils import log_agent_call, get_pkt_now
+from utils import log_agent_call, get_pkt_now, get_secret
 
 
 def _rule_based_alerts(forecast: dict) -> list:
@@ -97,7 +97,7 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
     alerts = _rule_based_alerts(forecast)
 
     # Optional Groq LLM enrichment with strict fallback & failure logging
-    groq_key = os.getenv("GROQ_API_KEY")
+    groq_key = get_secret("GROQ_API_KEY")
     if alerts and groq_key:
         prompt = f"Summarize these {len(alerts)} weather hazard alerts for {city} concisely for public safety: {alerts}"
         try:

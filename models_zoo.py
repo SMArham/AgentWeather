@@ -17,7 +17,7 @@ warnings.filterwarnings("ignore")
 class SarimaxForecaster(BaseEstimator, RegressorMixin):
     """Statistical SARIMAX wrapper compatible with scikit-learn predict() interface."""
 
-    def __init__(self, order=(1, 0, 1), max_train_points: int = 720):
+    def __init__(self, order=(1, 0, 1), max_train_points: int = 240):
         self.order = order
         self.max_train_points = max_train_points
         self.mean_val_ = 0.0
@@ -73,7 +73,7 @@ class _LSTMNet(nn.Module):
 class PyTorchLSTMRegressor(BaseEstimator, RegressorMixin):
     """Deep Learning PyTorch LSTM Regressor with StandardScaler and CPU training."""
 
-    def __init__(self, hidden_dim: int = 32, epochs: int = 20, lr: float = 0.01, max_train_points: int = 2500):
+    def __init__(self, hidden_dim: int = 32, epochs: int = 15, lr: float = 0.01, max_train_points: int = 1000):
         self.hidden_dim = hidden_dim
         self.epochs = epochs
         self.lr = lr

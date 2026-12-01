@@ -1,14 +1,17 @@
 """
 Unified LangGraph Multi-Agent Workflow for AgentWeather.
 Connects Forecast -> Alert -> Weather Report -> Drift in one StateGraph
-with shared state persisted to the Forecast Ledger.
+with shared state persisted in the Forecast Ledger between runs.
+Supports automatic retraining trigger when drift crosses threshold.
 """
+import sys
 from langgraph.graph import StateGraph, END
 from state import AgentWeatherState
 from forecast_agent import run_forecast_agent
 from alert_agent import run_alert_agent
 from weather_report_agent import run_weather_report_agent
 from drift_agent import run_drift_agent
+from utils import read_ledger_records, FORECAST_LEDGER_FILE, DRIFT_LOG_FILE
 
 
 def build_agentweather_graph():
@@ -28,14 +31,30 @@ def build_agentweather_graph():
     return workflow.compile()
 
 
-def run_agentweather_graph(city: str = "New York") -> AgentWeatherState:
-    """Executes the compiled LangGraph multi-agent pipeline."""
+def run_agentweather_graph(city: str = "New York", retrain_on_drift: bool = False) -> AgentWeatherState:
+    """
+    Executes the compiled LangGraph multi-agent pipeline, loading prior ledger state
+    and optionally dispatching retraining if drift crosses threshold outside cooldown.
+    """
+    prior_ledgers = read_ledger_records(FORECAST_LEDGER_FILE, limit=1)
+    prior_features = prior_ledgers[-1].get("predictions", {}) if prior_ledgers else {}
+
     app_graph = build_agentweather_graph()
-    result = app_graph.invoke(AgentWeatherState(city=city, agent_logs=[]))
+    result = app_graph.invoke(AgentWeatherState(city=city, features=prior_features, agent_logs=[]))
+
+    if retrain_on_drift and result.get("drift_detected"):
+        recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=2)
+        last_action = recent_drifts[-1].get("action", "") if recent_drifts else ""
+        if "Cooldown Active" not in last_action:
+            print("[LangGraph] Drift threshold crossed — triggering automated retraining pipeline...")
+            from training_pipeline import run_training_pipeline
+            run_training_pipeline(city)
+
     return result
 
 
 if __name__ == "__main__":
-    out = run_agentweather_graph("New York")
+    retrain_flag = "--retrain-on-drift" in sys.argv
+    out = run_agentweather_graph("New York", retrain_on_drift=retrain_flag)
     print("\n" + out.get("weather_report", ""))
     print(f"\n[Graph Complete] Drift Detected: {out.get('drift_detected')} | Alerts: {len(out.get('alerts', []))}")

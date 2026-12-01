@@ -73,10 +73,13 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         run_feature_pipeline(city)
 
     df = pd.read_csv(FEATURE_STORE_CSV)
-    if "city" in df.columns and (df["city"] == city).any():
-        df_city = df[df["city"] == city]
-    else:
-        df_city = df
+    if "city" not in df.columns or not (df["city"] == city).any():
+        from feature_pipeline import run_feature_pipeline
+        df = run_feature_pipeline(city, force_backfill=True)
+        from training_pipeline import run_training_pipeline
+        run_training_pipeline(city)
+
+    df_city = df[df["city"] == city] if "city" in df.columns else df
     latest_row = df_city.iloc[-1]
 
     if not os.path.exists(REPORT_FILE):
@@ -84,6 +87,10 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         run_training_pipeline(city)
 
     training_meta = joblib.load(REPORT_FILE)
+    trained_city = next(iter(training_meta.values()), {}).get("city")
+    if trained_city and trained_city != city:
+        from training_pipeline import run_training_pipeline
+        training_meta = run_training_pipeline(city)
     forecasts = {}
 
     for metric in TARGET_METRICS:

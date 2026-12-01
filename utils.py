@@ -11,6 +11,27 @@ from typing import Dict, Any, List, Optional
 import pandas as pd
 import numpy as np
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
+
+def get_secret(key: str, default: Optional[str] = None) -> Optional[str]:
+    """Reads config from environment variables, .env, or Streamlit Cloud st.secrets."""
+    val = os.getenv(key)
+    if val:
+        return val
+    try:
+        import streamlit as st
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    return default
+
+
 PKT = ZoneInfo("Asia/Karachi")
 
 def get_pkt_now() -> datetime:
@@ -28,21 +49,51 @@ AGENT_CALL_LOG_FILE = os.path.join(LOG_DIR, "agent_calls.jsonl")
 FAILURE_LOG_FILE = os.path.join(LOG_DIR, "failure_log.jsonl")
 DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
 
+_HOPSWORKS_PROJECT_CACHE = None
+
+
 def get_hopsworks_project():
     """
-    Connects to Hopsworks Feature Store if API key is present.
+    Connects to Hopsworks Feature Store if API key is present (cached per process).
     Returns None if running locally without cloud credentials.
     """
-    api_key = os.getenv("HOPSWORKS_API_KEY")
-    project_name = os.getenv("HOPSWORKS_PROJECT_NAME", "AgentWeather")
+    global _HOPSWORKS_PROJECT_CACHE
+    if _HOPSWORKS_PROJECT_CACHE is not None:
+        return _HOPSWORKS_PROJECT_CACHE
+    api_key = get_secret("HOPSWORKS_API_KEY")
+    project_name = get_secret("HOPSWORKS_PROJECT_NAME", "AgentWeather")
     if not api_key:
         return None
     try:
         import hopsworks
-        return hopsworks.login(api_key_value=api_key, project=project_name)
+        _HOPSWORKS_PROJECT_CACHE = hopsworks.login(api_key_value=api_key, project=project_name)
+        return _HOPSWORKS_PROJECT_CACHE
     except Exception as e:
         print(f"[Hopsworks] Running in local offline mode ({e}).")
         return None
+
+
+def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
+    """Stores observability logs in unified Hopsworks Feature Group when connected."""
+    project = get_hopsworks_project()
+    if not project:
+        return
+    try:
+        fs = project.get_feature_store()
+        fg = fs.get_or_create_feature_group(
+            name="agent_observability_logs",
+            version=1,
+            primary_key=["timestamp", "log_type"],
+            description="Unified Forecast Ledger, Agent Call Log, Failure Log, and Drift Log",
+        )
+        row = {
+            "timestamp": str(record.get("timestamp", get_pkt_now().isoformat())),
+            "log_type": log_type,
+            "payload": json.dumps(record),
+        }
+        fg.insert(pd.DataFrame([row]), write_options={"wait_for_job": False})
+    except Exception:
+        pass
 
 CITY_COORDS = {
     "New York": (40.7128, -74.0060),
@@ -131,7 +182,7 @@ def fetch_open_meteo_history(city: str = "New York", days: int = 730) -> Optiona
 
 def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None) -> Dict[str, Any]:
     """Fetches real OpenWeather data, falls back to Open-Meteo Live, then simulation."""
-    api_key = api_key or os.getenv("OPENWEATHER_API_KEY")
+    api_key = api_key or get_secret("OPENWEATHER_API_KEY")
     if api_key:
         try:
             import requests
@@ -177,9 +228,9 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
         "timestamp": now.isoformat()
     }
 
-def fetch_raw_aqicn(city: str = "Karachi", api_token: Optional[str] = None) -> Dict[str, Any]:
-    """Fetches real AQICN pollutant data or realistic Karachi observation."""
-    api_token = api_token or os.getenv("AQICN_API_TOKEN")
+def fetch_raw_aqicn(city: str = "New York", api_token: Optional[str] = None) -> Dict[str, Any]:
+    """Fetches real AQICN pollutant data or realistic observation."""
+    api_token = api_token or get_secret("AQICN_API_TOKEN")
     if api_token:
         try:
             import requests
@@ -215,6 +266,7 @@ def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
     }
     with open(FORECAST_LEDGER_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+    sync_log_to_hopsworks("forecast_ledger", record)
 
 def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS", error: Optional[str] = None) -> None:
     """Logs LLM and agent decisions; failed calls are also recorded in failure_log.jsonl."""
@@ -230,9 +282,11 @@ def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: flo
         record["error"] = str(error)[:200]
     with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+    sync_log_to_hopsworks("agent_call_log", record)
     if status != "SUCCESS":
         with open(FAILURE_LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
+        sync_log_to_hopsworks("failure_log", record)
 
 def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str) -> None:
     """Logs data or model drift alerts in PKT."""
@@ -246,6 +300,7 @@ def log_drift_event(metric: str, drift_type: str, score: float, threshold: float
     }
     with open(DRIFT_LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+    sync_log_to_hopsworks("drift_log", record)
 
 def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]:
     """Reads latest JSONL records for the dashboard."""
