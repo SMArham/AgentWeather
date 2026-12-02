@@ -52,9 +52,11 @@ def run_training_pipeline(city: str = "New York"):
             fs = project.get_feature_store()
             fg = fs.get_feature_group(name="agent_weather_features", version=3)
             df_hw = fg.read()
-            if df_hw is not None and len(df_hw) >= 100:
+            if df_hw is not None and len(df_hw) >= 8760:
                 df = df_hw
-                print(f"Loaded {len(df)} training rows directly from Hopsworks Feature Store.")
+                print(f"Loaded {len(df)} full-year training rows directly from Hopsworks Feature Store.")
+            elif df_hw is not None:
+                print(f"Hopsworks has {len(df_hw)} live streaming rows (< 8760 full-year threshold); pairing with 2-year archive backfill.")
         except Exception as e:
             print(f"[Hopsworks Read Note] {e}. Falling back to local Feature Store cache.")
 
@@ -152,19 +154,34 @@ def run_training_pipeline(city: str = "New York"):
             if naive_scores["rmse"] > 0 else 0.0
         )
 
-        # Model Registry Replacement Guard:
-        # Replace ONLY if no model exists, city changed, or new model strictly beats incumbent on validation RMSE
+        # Model Registry Replacement Guard (checks BOTH local cache AND cloud Hopsworks Model Registry):
+        # Important on stateless CI/CD runners: fetch incumbent score directly from Hopsworks so identical models are never re-uploaded daily.
         model_save_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
         prev_meta = existing_report.get(metric, {})
         prev_city = prev_meta.get("city", city)
-        prev_rmse = prev_meta.get("champion_scores", {}).get("rmse", float("inf"))
-        replaced = False
-        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < prev_rmse:
-            joblib.dump(champ_model, model_save_path)
-            replaced = True
+        local_prev_rmse = prev_meta.get("champion_scores", {}).get("rmse", float("inf"))
 
-        # Optional Hopsworks Model Registry upload
+        hw_prev_rmse = float("inf")
         project = get_hopsworks_project()
+        if project:
+            try:
+                mr = project.get_model_registry()
+                existing_hw_models = mr.get_models(f"agentweather_{metric}_champion")
+                if existing_hw_models:
+                    latest_hw = max(existing_hw_models, key=lambda m: getattr(m, "version", 0))
+                    hw_val = (getattr(latest_hw, "training_metrics", None) or {}).get("rmse")
+                    if hw_val is not None:
+                        hw_prev_rmse = float(hw_val)
+            except Exception as e:
+                print(f"  [Hopsworks MR Check Note] {e}")
+
+        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < local_prev_rmse:
+            joblib.dump(champ_model, model_save_path)
+
+        incumbent_rmse = min(local_prev_rmse, hw_prev_rmse) if project else local_prev_rmse
+        replaced = prev_city != city or incumbent_rmse == float("inf") or champ_scores["rmse"] < incumbent_rmse
+
+        # Upload to Hopsworks Model Registry ONLY when challenger strictly improves validation RMSE
         if project and replaced:
             try:
                 mr = project.get_model_registry()
