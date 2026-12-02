@@ -16,4 +16,5 @@ class AgentWeatherState(TypedDict, total=False):
     drift_detected: bool
     simulate_llm_failure: bool
     simulate_drift_spike: bool
+    skip_llm: bool
     agent_logs: List[Dict[str, Any]]

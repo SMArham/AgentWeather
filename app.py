@@ -11,6 +11,7 @@ Features:
 - Data Drift, Model Drift, Agent Call Logs & Failure Log Observability
 """
 import os
+import time
 import joblib
 import pandas as pd
 import plotly.express as px
@@ -31,8 +32,8 @@ from utils import (
     TARGET_LAT,
     TARGET_LON,
     get_pkt_now,
-    get_hopsworks_project,
     read_ledger_records,
+    sanitize_error,
     FORECAST_LEDGER_FILE,
     AGENT_CALL_LOG_FILE,
     FAILURE_LOG_FILE,
@@ -41,6 +42,36 @@ from utils import (
 )
 
 st.set_page_config(page_title="AgentWeather | New York", page_icon="🌤️", layout="wide")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_eda_dataset():
+    return get_eda_dataset()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_training_report(path: str, mtime: float):
+    return joblib.load(path)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _load_shap_bundle(metric: str):
+    return compute_shap_importance(metric), compute_local_shap_explanation(metric)
+
+
+def _allow_action(action_key: str, cooldown_sec: int = 15, max_per_session: int = 12) -> tuple[bool, str]:
+    """Per-session cooldown and cap to protect free API/LLM quotas on public dashboards."""
+    history_map = st.session_state.setdefault("_action_history", {})
+    timestamps = history_map.get(action_key, [])
+    now = time.time()
+    if len(timestamps) >= max_per_session:
+        return False, "Session request limit reached. Reload page to reset."
+    if timestamps and (now - timestamps[-1]) < cooldown_sec:
+        wait_left = int(cooldown_sec - (now - timestamps[-1])) + 1
+        return False, f"Rate limit active ({wait_left}s cooldown) to protect API quotas."
+    timestamps.append(now)
+    history_map[action_key] = timestamps
+    return True, ""
 
 # Mobile-responsive layout & clean dashboard polish
 st.markdown(
@@ -72,13 +103,23 @@ st.sidebar.header("🕹️ Pipeline Control")
 st.sidebar.info(f"**Target City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hopsworks (`Agent_Weather1`)")
 refresh_btn = st.sidebar.button("🔄 Run LangGraph Agent Cycle", use_container_width=True)
 
-if refresh_btn or "agent_state" not in st.session_state:
+if "agent_state" not in st.session_state:
     with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
         try:
             st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
         except Exception as e:
-            st.error(f"Pipeline execution error: {e}")
+            st.error(f"Pipeline execution error: {sanitize_error(e)}")
             st.stop()
+elif refresh_btn:
+    allowed, msg = _allow_action("live_refresh", cooldown_sec=30, max_per_session=15)
+    if not allowed:
+        st.sidebar.warning(msg)
+    else:
+        with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
+            try:
+                st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+            except Exception as e:
+                st.error(f"Pipeline execution error: {sanitize_error(e)}")
 
 state = st.session_state["agent_state"]
 forecast = state.get("forecast", {})
@@ -149,7 +190,7 @@ with tab_main:
             with c4:
                 st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), use_container_width=True)
     except Exception as e:
-        st.warning(f"Forecast display encountered a recoverable error: {e}")
+        st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
 with tab_models:
     st.subheader("🏆 3-Family Model Tournament vs 24h Naive Baseline")
@@ -157,7 +198,7 @@ with tab_models:
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     if os.path.exists(report_file):
         try:
-            report = joblib.load(report_file)
+            report = _load_training_report(report_file, os.path.getmtime(report_file))
             rows = []
             for m, d in report.items():
                 c_s = d["champion_scores"]
@@ -183,14 +224,14 @@ with tab_models:
                 fam_df.columns = ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²"]
                 st.dataframe(fam_df, use_container_width=True, hide_index=True)
         except Exception as e:
-            st.error(f"Could not load model benchmarks: {e}")
+            st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
     else:
         st.info("Run `python training_pipeline.py` to generate benchmarks.")
 
 with tab_xai:
     st.subheader("🔬 Exploratory Data Analysis & SHAP Explainability (2-Year Dataset)")
     try:
-        df_eda = get_eda_dataset()
+        df_eda = _load_eda_dataset()
         e1, e2 = st.columns(2)
         with e1:
             st.markdown("**1. Descriptive Statistics (All 6 Metrics)**")
@@ -204,20 +245,19 @@ with tab_xai:
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
+        g_shap, l_shap = _load_shap_bundle(shap_m)
         s1, s2 = st.columns(2)
         with s1:
-            g_shap = compute_shap_importance(shap_m)
             if not g_shap.empty:
                 st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), use_container_width=True)
         with s2:
-            l_shap = compute_local_shap_explanation(shap_m)
             if not l_shap.empty:
                 st.plotly_chart(px.bar(l_shap.head(8).iloc[::-1], x="SHAP Contribution", y="Feature", orientation="h", title=f"Latest Prediction Local Push ({shap_m.upper()})", color="SHAP Contribution", color_continuous_scale="RdBu"), use_container_width=True)
 
         st.markdown("**5. Diurnal Hourly Averages (New York)**")
         st.line_chart(compute_diurnal_profiles(df_eda)[["temperature", "humidity", "wind_speed"]])
     except Exception as e:
-        st.warning(f"EDA/SHAP display paused: {e}")
+        st.warning(f"EDA/SHAP display paused: {sanitize_error(e)}")
 
 def _render_ledger_section(
     title: str,
@@ -267,43 +307,61 @@ with tab_obs:
             )
             b1, b2, b3, b4 = st.columns(4)
             if b1.button("🚨 Simulate Hazard Alerts", use_container_width=True):
-                extreme = {
-                    "aqi": 215.0, "temperature": 38.5, "precipitation": 14.0,
-                    "rain_probability": 90.0, "humidity": 88.0, "uv_index": 9.5,
-                    "wind_speed": 16.5, "wind_deg": 240.0,
-                }
-                sim_state = dict(state)
-                sim_state["forecast"] = extreme
-                sim_state["alerts"] = _rule_based_alerts(extreme)
-                sim_state = run_weather_report_agent(sim_state)
-                st.session_state["agent_state"] = sim_state
-                st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
+                allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
+                if not allowed:
+                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                else:
+                    extreme = {
+                        "aqi": 215.0, "temperature": 38.5, "precipitation": 14.0,
+                        "rain_probability": 90.0, "humidity": 88.0, "uv_index": 9.5,
+                        "wind_speed": 16.5, "wind_deg": 240.0,
+                    }
+                    sim_state = dict(state)
+                    sim_state["forecast"] = extreme
+                    sim_state["alerts"] = _rule_based_alerts(extreme)
+                    sim_state["skip_llm"] = True
+                    sim_state = run_weather_report_agent(sim_state)
+                    sim_state["skip_llm"] = False
+                    st.session_state["agent_state"] = sim_state
+                    st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts (zero LLM spend)! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
                 st.rerun()
 
             if b2.button("⚠️ Inject Drift Error", use_container_width=True):
-                sim_state = dict(state)
-                sim_state["simulate_drift_spike"] = True
-                sim_state = run_drift_agent(sim_state)
-                sim_state["simulate_drift_spike"] = False
-                st.session_state["agent_state"] = sim_state
-                st.session_state["sim_feedback"] = (
-                    f"⚠️ Drift error injected (+15°C shift)! KS={sim_state.get('data_drift_score'):.3f}, "
-                    f"Model Error={sim_state.get('model_drift_score'):.3f}, Retrain=TRIGGERED. Inspect Drift Log below."
-                )
+                allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
+                if not allowed:
+                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                else:
+                    sim_state = dict(state)
+                    sim_state["simulate_drift_spike"] = True
+                    sim_state = run_drift_agent(sim_state)
+                    sim_state["simulate_drift_spike"] = False
+                    st.session_state["agent_state"] = sim_state
+                    st.session_state["sim_feedback"] = (
+                        f"⚠️ Drift error injected (+15°C shift)! KS={sim_state.get('data_drift_score'):.3f}, "
+                        f"Model Error={sim_state.get('model_drift_score'):.3f}, Retrain=TRIGGERED. Inspect Drift Log below."
+                    )
                 st.rerun()
 
             if b3.button("🤖 Simulate LLM Failure", use_container_width=True):
-                sim_state = dict(state)
-                sim_state["simulate_llm_failure"] = True
-                sim_state = run_weather_report_agent(sim_state)
-                sim_state["simulate_llm_failure"] = False
-                st.session_state["agent_state"] = sim_state
-                st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."
+                allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
+                if not allowed:
+                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                else:
+                    sim_state = dict(state)
+                    sim_state["simulate_llm_failure"] = True
+                    sim_state = run_weather_report_agent(sim_state)
+                    sim_state["simulate_llm_failure"] = False
+                    st.session_state["agent_state"] = sim_state
+                    st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."
                 st.rerun()
 
             if b4.button("🔄 Restore Live State", use_container_width=True):
-                st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
-                st.session_state["sim_feedback"] = "✅ Restored clean live New York pipeline state."
+                allowed, msg = _allow_action("live_refresh", cooldown_sec=15, max_per_session=15)
+                if not allowed:
+                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                else:
+                    st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+                    st.session_state["sim_feedback"] = "✅ Restored clean live New York pipeline state."
                 st.rerun()
 
         o1, o2 = st.columns(2)
@@ -320,4 +378,4 @@ with tab_obs:
                 alert_prefix="failed call(s) logged (Fallback handled safely).",
             )
     except Exception as e:
-        st.warning(f"Observability tab encountered a recoverable error: {e}")
+        st.warning(f"Observability tab encountered a recoverable error: {sanitize_error(e)}")

@@ -68,3 +68,8 @@ Thumbs.db
 # Logs
 *.log
 logs/
+
+# Security Audits & Prompt Docs
+AUDIT.md
+Pre-Launch-Security-Audit-*.md
+AgentWeather_Project_Brief.md

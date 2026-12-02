@@ -7,7 +7,7 @@ Supports optional Groq LLM advisory enrichment with deterministic fallback.
 import os
 import time
 from state import AgentWeatherState
-from utils import log_agent_call, get_pkt_now, get_secret
+from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
 
 
 def _rule_based_alerts(forecast: dict) -> list:
@@ -102,11 +102,11 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
         prompt = f"Summarize these {len(alerts)} weather hazard alerts for {city} concisely for public safety: {alerts}"
         try:
             from langchain_groq import ChatGroq
-            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2, timeout=12)
+            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2, max_tokens=200, timeout=12, max_retries=2)
             resp = llm.invoke(prompt)
-            log_agent_call("AlertAgent", prompt, resp.content, time.time() - t0, status="SUCCESS")
+            log_agent_call("AlertAgent", prompt, str(resp.content), time.time() - t0, status="SUCCESS")
         except Exception as e:
-            log_agent_call("AlertAgent", prompt, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=str(e))
+            log_agent_call("AlertAgent", prompt, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=sanitize_error(e))
     else:
         log_agent_call("AlertAgent", f"Rule evaluation for {city}", f"Triggered {len(alerts)} alerts (Deterministic Rule Engine)", time.time() - t0, status="SUCCESS")
 

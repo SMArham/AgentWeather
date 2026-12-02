@@ -2,6 +2,7 @@
 Utility helper functions, API connectors, and logging ledgers for AgentWeather.
 """
 import os
+import re
 import json
 import math
 import random
@@ -44,6 +45,20 @@ def configure_langsmith() -> None:
 
 configure_langsmith()
 PKT = ZoneInfo("Asia/Karachi")
+
+_SECRET_PATTERN = re.compile(
+    r"((?:appid|token|api_key|key)=[^&\s\"']+|(?:gsk_|lsv2_|sk-|Bearer\s+)[A-Za-z0-9._-]+)",
+    flags=re.IGNORECASE,
+)
+_PATH_PATTERN = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/(?:Users|home|app)/[^\s\"']+)")
+
+
+def sanitize_error(err: Any, max_len: int = 200) -> str:
+    """Masks API keys, query tokens, and local filesystem paths before logging or UI display."""
+    text = _SECRET_PATTERN.sub("[REDACTED]", str(err))
+    text = _PATH_PATTERN.sub("[path]", text)
+    return text[:max_len]
+
 
 def get_pkt_now() -> datetime:
     """Returns current timezone-aware datetime in Pakistan Standard Time (UTC+05:00)."""
@@ -91,7 +106,7 @@ def get_hopsworks_project():
             )
             return _HOPSWORKS_PROJECT_CACHE
         except Exception as e:
-            print(f"[Hopsworks] Running in local offline mode ({e}).")
+            print(f"[Hopsworks] Running in local offline mode ({sanitize_error(e)}).")
             return None
 
 
@@ -312,7 +327,7 @@ def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: flo
         "status": status
     }
     if error:
-        record["error"] = str(error)[:200]
+        record["error"] = sanitize_error(error)
     with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
     sync_log_to_hopsworks("agent_call_log", record)

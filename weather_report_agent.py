@@ -5,7 +5,7 @@ with deterministic fallback and complete audit logging.
 """
 import time
 from state import AgentWeatherState
-from utils import log_agent_call, get_pkt_now, get_secret
+from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
 
 
 def _deterministic_report(city: str, forecast: dict, alerts: list) -> str:
@@ -56,18 +56,26 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
         f"Header timestamp must show: {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}."
     )
 
-    if groq_key or state.get("simulate_llm_failure"):
+    if (groq_key and not state.get("skip_llm")) or state.get("simulate_llm_failure"):
         try:
             if state.get("simulate_llm_failure"):
                 raise RuntimeError("Simulated Groq API Outage (Verification Lab Test)")
             from langchain_groq import ChatGroq
-            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3, timeout=15, max_retries=2)
-            resp = llm.invoke(prompt)
-            report_text = resp.content
+            llm = ChatGroq(
+                model="openai/gpt-oss-120b",
+                api_key=groq_key,
+                temperature=0.3,
+                max_tokens=450,
+                timeout=15,
+                max_retries=2,
+            )
+            resp = llm.invoke(prompt + " Output clean plain markdown only without any HTML tags.")
+            report_text = str(resp.content).replace("<", "&lt;").replace(">", "&gt;")
             log_agent_call("WeatherReportAgent", prompt, report_text, time.time() - t0, status="SUCCESS")
         except Exception as e:
+            safe_err = sanitize_error(e)
             report_text = _deterministic_report(city, forecast, alerts)
-            log_agent_call("WeatherReportAgent", prompt, report_text, time.time() - t0, status="FAILED_FALLBACK", error=str(e))
+            log_agent_call("WeatherReportAgent", prompt, report_text, time.time() - t0, status="FAILED_FALLBACK", error=safe_err)
     else:
         report_text = _deterministic_report(city, forecast, alerts)
         log_agent_call("WeatherReportAgent", f"Fallback template briefing for {city}", report_text, time.time() - t0, status="SUCCESS")
