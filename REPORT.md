@@ -2,7 +2,8 @@
 **10Pearls SHINE Internship Program — Cohort 10 (Data Science Track)**  
 **Author:** Syed Muhammad Arham (`syedmuhammadarham`)  
 **Target City:** New York, USA (`40.7128° N, -74.0060° W`)  
-**Repository:** [https://github.com/SMArham/AgentWeather](https://github.com/SMArham/AgentWeather)
+**Repository:** [https://github.com/SMArham/AgentWeather](https://github.com/SMArham/AgentWeather)  
+**Live Dashboard:** [https://agentweather1001.streamlit.app/](https://agentweather1001.streamlit.app/)
 
 ---
 
