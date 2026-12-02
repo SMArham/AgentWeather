@@ -16,6 +16,9 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from graph import run_agentweather_graph
+from alert_agent import _rule_based_alerts
+from weather_report_agent import run_weather_report_agent
+from drift_agent import run_drift_agent
 from explainability import compute_shap_importance, compute_local_shap_explanation
 from eda import (
     get_eda_dataset,
@@ -38,6 +41,20 @@ from utils import (
 )
 
 st.set_page_config(page_title="AgentWeather | New York", page_icon="🌤️", layout="wide")
+
+# Mobile-responsive layout & clean dashboard polish
+st.markdown(
+    """
+    <style>
+    @media (max-width: 768px) {
+        .block-container { padding: 1rem 0.75rem !important; }
+        h1 { font-size: 1.55rem !important; }
+        div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 # Header & Live PKT Clock
 pkt_now = get_pkt_now()
@@ -103,33 +120,36 @@ tab_main, tab_models, tab_xai, tab_obs = st.tabs([
 ])
 
 with tab_main:
-    col_rep, col_alt = st.columns([1.25, 1])
-    with col_rep:
-        st.markdown(state.get("weather_report", "Report pending..."))
-    with col_alt:
-        st.markdown("### 🚨 Agent Activity & Hazard Alerts")
-        alerts = state.get("alerts", [])
-        if alerts:
-            for a in alerts:
-                st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}")
-        else:
-            st.success("✅ No environmental hazards triggered across all 6 metrics.")
-        st.markdown("**LangGraph Execution Trace:**")
-        st.json(state.get("agent_logs", []))
+    try:
+        col_rep, col_alt = st.columns([1.25, 1])
+        with col_rep:
+            st.markdown(state.get("weather_report", "Report pending..."))
+        with col_alt:
+            st.markdown("### 🚨 Agent Activity & Hazard Alerts")
+            alerts = state.get("alerts", [])
+            if alerts:
+                for a in alerts:
+                    st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}")
+            else:
+                st.success("✅ No environmental hazards triggered across all 6 metrics.")
+            st.markdown("**LangGraph Execution Trace:**")
+            st.json(state.get("agent_logs", []))
 
-    st.divider()
-    st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT)")
-    if not df_traj.empty:
-        c1, c2 = st.columns(2)
-        with c1:
-            st.plotly_chart(px.line(df_traj, x="hour_offset", y=["temperature", "humidity"], title="Temperature (°C) & Humidity (%)", markers=True), use_container_width=True)
-        with c2:
-            st.plotly_chart(px.area(df_traj, x="hour_offset", y="aqi", title="Air Quality Index (US AQI)", color_discrete_sequence=["#f59e0b"]), use_container_width=True)
-        c3, c4 = st.columns(2)
-        with c3:
-            st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), use_container_width=True)
-        with c4:
-            st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), use_container_width=True)
+        st.divider()
+        st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT)")
+        if not df_traj.empty:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.plotly_chart(px.line(df_traj, x="hour_offset", y=["temperature", "humidity"], title="Temperature (°C) & Humidity (%)", markers=True), use_container_width=True)
+            with c2:
+                st.plotly_chart(px.area(df_traj, x="hour_offset", y="aqi", title="Air Quality Index (US AQI)", color_discrete_sequence=["#f59e0b"]), use_container_width=True)
+            c3, c4 = st.columns(2)
+            with c3:
+                st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), use_container_width=True)
+            with c4:
+                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), use_container_width=True)
+    except Exception as e:
+        st.warning(f"Forecast display encountered a recoverable error: {e}")
 
 with tab_models:
     st.subheader("🏆 3-Family Model Tournament vs 24h Naive Baseline")
@@ -149,17 +169,19 @@ with tab_models:
                     "Val RMSE (Champ / Naive)": f"{c_s['rmse']} / {n_s['rmse']}",
                     "Val MAE (Champ / Naive)": f"{c_s['mae']} / {n_s['mae']}",
                     "Val R² (Champ / Naive)": f"{c_s['r2']} / {n_s['r2']}",
-                    "Out-of-Sample Test RMSE": t_s.get("rmse", "-"),
+                    "Test RMSE / R²": f"{t_s.get('rmse', '-')} / {t_s.get('r2', '-')}",
                     "Improvement": f"+{d['improvement_pct']}%",
                     "Registry": "✅ Updated" if d.get("replaced_registry") else "🛡️ Retained",
                 })
-            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
             sel_m = st.selectbox("Inspect 3-Family Breakdown for Metric:", list(report.keys()))
             if sel_m and "all_families" in report[sel_m]:
-                fam_df = pd.DataFrame(report[sel_m]["all_families"]).T.reset_index()
+                fam_map = dict(report[sel_m]["all_families"])
+                fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
+                fam_df = pd.DataFrame(fam_map).T.reset_index()
                 fam_df.columns = ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²"]
-                st.dataframe(fam_df, use_container_width=True)
+                st.dataframe(fam_df, use_container_width=True, hide_index=True)
         except Exception as e:
             st.error(f"Could not load model benchmarks: {e}")
     else:
@@ -197,26 +219,105 @@ with tab_xai:
     except Exception as e:
         st.warning(f"EDA/SHAP display paused: {e}")
 
-with tab_obs:
-    st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")
-    d1, d2, d3 = st.columns(3)
-    d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", "Threshold: < 0.65")
-    d2.metric("Model Error Drift", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
-    d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
-
-    o1, o2 = st.columns(2)
-    with o1:
-        st.markdown("**Drift Log (`drift_log.jsonl`)**")
-        st.json(read_ledger_records(DRIFT_LOG_FILE, limit=5))
-        st.markdown("**Forecast Ledger (`forecast_ledger.jsonl`)**")
-        st.json(read_ledger_records(FORECAST_LEDGER_FILE, limit=3))
-    with o2:
-        st.markdown("**Agent Call Log (`agent_calls.jsonl`)**")
-        st.json(read_ledger_records(AGENT_CALL_LOG_FILE, limit=5))
-        st.markdown("**Failed Agent Calls (`failure_log.jsonl`)**")
-        fails = read_ledger_records(FAILURE_LOG_FILE, limit=5)
-        if fails:
-            st.error(f"{len(fails)} failed call(s) logged (Fallback handled safely).")
-            st.json(fails)
+def _render_ledger_section(
+    title: str,
+    file_path: str,
+    limit: int = 8,
+    flatten_predictions: bool = False,
+    empty_msg: str = "No records logged yet.",
+    alert_prefix: str = "",
+) -> list:
+    """Renders readable recent audit records as a dataframe with optional raw JSON preview."""
+    st.markdown(f"**{title}**")
+    records = read_ledger_records(file_path, limit=limit)
+    if not records:
+        if alert_prefix:
+            st.success(empty_msg)
         else:
-            st.success("Zero failed agent calls recorded.")
+            st.info(empty_msg)
+        return []
+    if alert_prefix:
+        st.error(f"{len(records)} {alert_prefix}")
+    ordered = list(reversed(records))
+    if flatten_predictions:
+        flat = [{"timestamp": r.get("timestamp", ""), "city": r.get("city", ""), **r.get("predictions", {})} for r in ordered]
+        df_view = pd.DataFrame(flat)
+    else:
+        df_view = pd.DataFrame(ordered)
+    st.dataframe(df_view, use_container_width=True, hide_index=True)
+    with st.expander(f"Inspect Raw JSON ({os.path.basename(file_path)})"):
+        st.json(ordered)
+    return records
+
+
+with tab_obs:
+    try:
+        st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")
+        d1, d2, d3 = st.columns(3)
+        d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", "Threshold: < 0.65")
+        d2.metric("Model Error Drift", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
+        d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
+
+        if "sim_feedback" in st.session_state:
+            st.info(st.session_state.pop("sim_feedback"))
+
+        with st.expander("🧪 Live Verification & Error Simulation Lab (Test Alerts, Drift & LLM Fallback)"):
+            st.caption(
+                "Use these controlled triggers to verify fail-safe behaviors and real-time logging without modifying production schedules or API keys."
+            )
+            b1, b2, b3, b4 = st.columns(4)
+            if b1.button("🚨 Simulate Hazard Alerts", use_container_width=True):
+                extreme = {
+                    "aqi": 215.0, "temperature": 38.5, "precipitation": 14.0,
+                    "rain_probability": 90.0, "humidity": 88.0, "uv_index": 9.5,
+                    "wind_speed": 16.5, "wind_deg": 240.0,
+                }
+                sim_state = dict(state)
+                sim_state["forecast"] = extreme
+                sim_state["alerts"] = _rule_based_alerts(extreme)
+                sim_state = run_weather_report_agent(sim_state)
+                st.session_state["agent_state"] = sim_state
+                st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
+                st.rerun()
+
+            if b2.button("⚠️ Inject Drift Error", use_container_width=True):
+                sim_state = dict(state)
+                sim_state["simulate_drift_spike"] = True
+                sim_state = run_drift_agent(sim_state)
+                sim_state["simulate_drift_spike"] = False
+                st.session_state["agent_state"] = sim_state
+                st.session_state["sim_feedback"] = (
+                    f"⚠️ Drift error injected (+15°C shift)! KS={sim_state.get('data_drift_score'):.3f}, "
+                    f"Model Error={sim_state.get('model_drift_score'):.3f}, Retrain=TRIGGERED. Inspect Drift Log below."
+                )
+                st.rerun()
+
+            if b3.button("🤖 Simulate LLM Failure", use_container_width=True):
+                sim_state = dict(state)
+                sim_state["simulate_llm_failure"] = True
+                sim_state = run_weather_report_agent(sim_state)
+                sim_state["simulate_llm_failure"] = False
+                st.session_state["agent_state"] = sim_state
+                st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."
+                st.rerun()
+
+            if b4.button("🔄 Restore Live State", use_container_width=True):
+                st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+                st.session_state["sim_feedback"] = "✅ Restored clean live New York pipeline state."
+                st.rerun()
+
+        o1, o2 = st.columns(2)
+        with o1:
+            _render_ledger_section("Drift Log (`drift_log.jsonl`)", DRIFT_LOG_FILE, limit=8)
+            _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl`)", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
+        with o2:
+            _render_ledger_section("Agent Call Log (`agent_calls.jsonl`)", AGENT_CALL_LOG_FILE, limit=8)
+            _render_ledger_section(
+                "Failed Agent Calls (`failure_log.jsonl`)",
+                FAILURE_LOG_FILE,
+                limit=8,
+                empty_msg="Zero failed agent calls recorded (use Verification Lab above to test fallback).",
+                alert_prefix="failed call(s) logged (Fallback handled safely).",
+            )
+    except Exception as e:
+        st.warning(f"Observability tab encountered a recoverable error: {e}")

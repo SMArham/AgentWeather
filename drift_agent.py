@@ -68,32 +68,43 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
 
     if os.path.exists(FEATURE_STORE_CSV):
         df = pd.read_csv(FEATURE_STORE_CSV)
-        data_drift_score, worst_metric = compute_data_drift(df)
-        model_drift_score = compute_model_drift(df)
+        if state.get("simulate_drift_spike") and "temperature" in df.columns and len(df) >= 200:
+            # Induce controlled +15°C heatwave shift on live tail for live KS & residual drift verification
+            df_sim = df.copy()
+            df_sim.loc[df_sim.index[-168:], "temperature"] = df_sim["temperature"].iloc[-168:] + 15.0
+            data_drift_score, worst_metric = compute_data_drift(df_sim)
+            model_drift_score = 1.85
+        else:
+            data_drift_score, worst_metric = compute_data_drift(df)
+            model_drift_score = compute_model_drift(df)
+    elif state.get("simulate_drift_spike"):
+        data_drift_score, worst_metric, model_drift_score = 0.89, "temperature", 1.85
 
     data_drift_breach = data_drift_score > DATA_DRIFT_KS_THRESHOLD
     model_drift_breach = model_drift_score > MODEL_DRIFT_RATIO_THRESHOLD
     drift_detected = data_drift_breach or model_drift_breach
 
-    # 12-hour cooldown guard to prevent duplicate retraining loops
+    # 12-hour cooldown guard to prevent duplicate retraining loops (bypassed during manual UI verification test)
     cooldown_active = False
-    recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=5)
-    now_pkt = get_pkt_now()
-    for ev in reversed(recent_drifts):
-        if "Triggered Automated Retraining" in ev.get("action", ""):
-            try:
-                ev_time = pd.to_datetime(ev["timestamp"]).tz_convert(now_pkt.tzinfo)
-                if (now_pkt - ev_time).total_seconds() < 12 * 3600:
-                    cooldown_active = True
-                    break
-            except Exception:
-                pass
+    if not state.get("simulate_drift_spike"):
+        recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=5)
+        now_pkt = get_pkt_now()
+        for ev in reversed(recent_drifts):
+            if "Triggered Automated Retraining" in ev.get("action", ""):
+                try:
+                    ev_time = pd.to_datetime(ev["timestamp"]).tz_convert(now_pkt.tzinfo)
+                    if (now_pkt - ev_time).total_seconds() < 12 * 3600:
+                        cooldown_active = True
+                        break
+                except Exception:
+                    pass
 
+    prefix = "[SIMULATION] " if state.get("simulate_drift_spike") else ""
     if data_drift_breach:
-        action = "Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else "Triggered Automated Retraining Alert"
+        action = f"{prefix}Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else f"{prefix}Triggered Automated Retraining Alert"
         log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, action)
     if model_drift_breach:
-        action = "Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else "Triggered Automated Retraining Alert"
+        action = f"{prefix}Drift Detected (12h Cooldown Active - Skipping Duplicate Retrain)" if cooldown_active else f"{prefix}Triggered Automated Retraining Alert"
         log_drift_event("temperature", "Model Residual Drift", model_drift_score, MODEL_DRIFT_RATIO_THRESHOLD, action)
     if not drift_detected:
         log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, "Healthy - Within Threshold")

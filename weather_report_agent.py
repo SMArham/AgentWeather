@@ -56,8 +56,10 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
         f"Header timestamp must show: {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}."
     )
 
-    if groq_key:
+    if groq_key or state.get("simulate_llm_failure"):
         try:
+            if state.get("simulate_llm_failure"):
+                raise RuntimeError("Simulated Groq API Outage (Verification Lab Test)")
             from langchain_groq import ChatGroq
             llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3, timeout=15, max_retries=2)
             resp = llm.invoke(prompt)

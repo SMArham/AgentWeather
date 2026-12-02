@@ -120,16 +120,21 @@ def run_training_pipeline(city: str = "New York"):
         sarimax_scores = evaluate_metrics(y_val, m_sarimax.predict(X_val))
 
         # Family 2: Classical ML (Regularized RidgeCV + Random Forest)
-        m_ridge = make_pipeline(StandardScaler(), RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 1000.0]))
+        m_ridge = make_pipeline(
+            StandardScaler(),
+            RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0]),
+        )
         m_ridge.fit(X_train, y_train)
         ridge_scores = evaluate_metrics(y_val, m_ridge.predict(X_val))
 
-        m_rf = RandomForestRegressor(n_estimators=35, max_depth=8, random_state=42, n_jobs=-1)
+        m_rf = RandomForestRegressor(
+            n_estimators=80, max_depth=10, min_samples_leaf=5, random_state=42, n_jobs=-1
+        )
         m_rf.fit(X_train, y_train)
         rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val))
 
-        # Family 3: Deep Learning (PyTorch LSTM)
-        m_lstm = PyTorchLSTMRegressor(hidden_dim=32, epochs=15, lr=0.01)
+        # Family 3: Deep Learning (PyTorch LSTM) - sees all seasons of X_train
+        m_lstm = PyTorchLSTMRegressor(hidden_dim=48, epochs=55, lr=0.01, max_train_points=20000)
         m_lstm.fit(X_train, y_train)
         lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val))
 
@@ -148,13 +153,13 @@ def run_training_pipeline(city: str = "New York"):
         )
 
         # Model Registry Replacement Guard:
-        # Replace if no model exists, city changed, or new model beats incumbent on validation RMSE
+        # Replace ONLY if no model exists, city changed, or new model strictly beats incumbent on validation RMSE
         model_save_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
         prev_meta = existing_report.get(metric, {})
         prev_city = prev_meta.get("city", city)
         prev_rmse = prev_meta.get("champion_scores", {}).get("rmse", float("inf"))
         replaced = False
-        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] <= prev_rmse:
+        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < prev_rmse:
             joblib.dump(champ_model, model_save_path)
             replaced = True
 

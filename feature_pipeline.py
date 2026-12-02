@@ -33,12 +33,17 @@ def compute_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
         df = df.drop_duplicates(subset=["timestamp", "city"], keep="last")
     df = df.sort_values("timestamp").reset_index(drop=True)
 
-    # Force numeric types & documented imputation BEFORE derived features (zero data leakage)
+    # Force numeric types & strictly causal imputation BEFORE derived features (zero data leakage)
+    # Only forward-fill past observations; initial row bfill handles boundary t=0 only without leaking future rows.
     core_numeric = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "wind_deg", "precipitation"]
     for col in core_numeric:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-            df[col] = df[col].interpolate(method="linear", limit=3).ffill().bfill()
+            df[col] = df[col].ffill()
+            if df[col].isna().any():
+                first_valid = df[col].first_valid_index()
+                if first_valid is not None:
+                    df.loc[:first_valid, col] = df.loc[first_valid, col]
 
     # 1. Temporal cyclical features (explicit int64 for Hopsworks bigint compatibility)
     df["hour"] = df["timestamp"].dt.hour.astype("int64")

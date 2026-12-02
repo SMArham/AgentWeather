@@ -15,7 +15,7 @@
 ---
 
 ## 2. Imputation & Feature Engineering
-- **Imputation Strategy (Zero Leakage Order):** Missing sensor values are cast safely to numeric (`errors="coerce"`) and imputed via **linear interpolation ($\le 3\text{h}$)** followed by `ffill().bfill()` *before* derived features are computed (`0 NaNs` across 17,526+ rows).
+- **Imputation Strategy (Strictly Causal — Zero Future Leakage):** Missing sensor values are cast safely to numeric (`errors="coerce"`) and imputed via **causal forward-fill (`ffill()`)** (plus boundary index-0 handling only if leading row 0 is missing) *before* derived features are computed (`0 NaNs` across 17,526+ rows, preventing any future value from leaking into past timestamps).
 - **Engineered Features (30+ Features):**
   - Cyclical temporal & annual seasonal encodings (`sin_hour`, `cos_hour`, `sin_month`, `cos_month`).
   - Orthogonal **Wind Vector Decomposition** (`wind_u`, `wind_v`).
@@ -33,11 +33,11 @@ Targets are shifted **24 hours ahead ($T+24$)**, reserving the newest 24h strict
 | Metric | Champion Model | Naive Baseline (RMSE) | Champion (RMSE) | Improvement |
 | :--- | :--- | :---: | :---: | :---: |
 | **Precipitation** | Classical RidgeCV | 1.126 | **0.811** | **+28.0%** |
-| **Wind Speed** | Classical Random Forest | 1.511 | **1.207** | **+20.1%** |
-| **Humidity** | Classical RidgeCV | 19.919 | **16.245** | **+18.4%** |
-| **AQI** | Classical RidgeCV | 21.724 | **18.581** | **+14.5%** |
-| **UV Index** | Classical Random Forest | 1.168 | **1.023** | **+12.4%** |
-| **Temperature** | Classical RidgeCV | 3.652 | **3.292** | **+9.9%** |
+| **Wind Speed** | Deep Learning LSTM | 1.511 | **1.183** | **+21.7%** |
+| **Humidity** | Deep Learning LSTM | 19.914 | **16.173** | **+18.8%** |
+| **AQI** | Deep Learning LSTM | 21.726 | **17.650** | **+18.8%** |
+| **UV Index** | Classical Random Forest | 1.168 | **1.016** | **+13.0%** |
+| **Temperature** | Classical RidgeCV | 3.651 | **3.291** | **+9.9%** |
 
 *Hardest Metric Note:* Precipitation is the most volatile 24h-ahead metric because it remains `0.0 mm` for ~90% of hours and spikes abruptly during storms, whereas temperature and UV follow persistent diurnal cycles.
 
