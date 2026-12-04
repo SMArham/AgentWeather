@@ -64,6 +64,23 @@ def get_pkt_now() -> datetime:
     """Returns current timezone-aware datetime in Pakistan Standard Time (UTC+05:00)."""
     return datetime.now(PKT)
 
+
+def get_groq_llm(temperature: float = 0.2, max_tokens: int = 800, timeout: int = 15):
+    """Returns a configured Groq ChatGroq instance or None when GROQ_API_KEY is absent."""
+    groq_key = get_secret("GROQ_API_KEY")
+    if not groq_key:
+        return None
+    from langchain_groq import ChatGroq
+    return ChatGroq(
+        model="openai/gpt-oss-120b",
+        api_key=groq_key,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        reasoning_effort="low",
+        timeout=timeout,
+        max_retries=2,
+    )
+
 BASE_DIR = os.path.dirname(__file__)
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 CACHE_DIR = os.path.join(BASE_DIR, "cache")

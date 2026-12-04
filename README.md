@@ -7,7 +7,7 @@
 [![Multi--Agent](https://img.shields.io/badge/Multi--Agent-LangGraph-purple.svg)](https://langchain-ai.github.io/langgraph/)
 [![LLM](https://img.shields.io/badge/LLM-Groq%20gpt--oss--120b-teal.svg)](https://groq.com/)
 [![Dashboard](https://img.shields.io/badge/Dashboard-Live%20Streamlit-FF4B4B.svg)](https://agentweather1001.streamlit.app/)
-[![Tests](https://img.shields.io/badge/Verification-7%2F7%20Suites%20Passing-brightgreen.svg)](test_pipeline.py)
+[![Tests](https://img.shields.io/badge/Verification-8%2F8%20Suites%20Passing-brightgreen.svg)](test_pipeline.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 🌐 **Live Deployed Dashboard:** **[https://agentweather1001.streamlit.app/](https://agentweather1001.streamlit.app/)**  
@@ -79,8 +79,9 @@ Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML 
 ## 🤖 Multi-Agent System, Exact SHAP & MLOps Automation
 - **Hybrid Parallel + Conditional LangGraph Routing (`graph.py`, `state.py`):**
   - **`forecast_agent.py`:** Cold-start hydrates `bootstrap/` cache (`<1s`) & background-syncs Hopsworks Model Registry, verifies 100% training-serving feature schema parity (`schema_verified`), computes NY-local solar curves, and attaches `±1×RMSE` uncertainty bands.
-  - **`alert_agent.py`:** Evaluates deterministic 6-metric hazard rules, attaches top local SHAP feature drivers (`drivers`), and surfaces Groq `openai/gpt-oss-120b` public-safety summaries (`alert_summary`).
-  - **`weather_report_agent.py` & `drift_agent.py` (Parallel Fan-Out via `Annotated` Reducer):** Weather Report (conditional on hazards/daily schedule) executes concurrently with Drift Surveillance (`KS Data Drift` + `48h-bounded Rolling Residual Drift` + `TEAM_WEBHOOK_URL`), joined via `operator.add` reducer on `agent_logs` with LangSmith metadata tags.
+  - **`alert_agent.py`:** Evaluates deterministic 6-metric hazard rules, attaches top local SHAP feature drivers (`drivers`), and uses `ChatPromptTemplate` + `AlertSummarySchema` (Pydantic structured output) for safety summaries (`alert_summary`).
+  - **`weather_report_agent.py` & `drift_agent.py` (Parallel Fan-Out via `Annotated` Reducer):** Weather Report uses `ChatPromptTemplate` + `WeatherReportSchema` (Pydantic structured output) + a deterministic Compliance Critic score (`0–100`, preventing unit hallucinations), running concurrently with Drift Surveillance (`KS Data Drift` + `48h-bounded Rolling Residual Drift` + `TEAM_WEBHOOK_URL`), joined via `operator.add` reducer on `agent_logs` with LangSmith metadata tags.
+  - **`copilot_agent.py`:** On-demand interactive Weather & MLOps Copilot powered by `@tool` bindings (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`), explicit `tool_calls` → `ToolMessage` loop, bounded conversation memory, and offline deterministic tool fallback.
 - **Full Family-Native SHAP Suite (`explainability.py`):** Uses `TreeExplainer`, `LinearExplainer`, `GradientExplainer` (sequence LSTM), and exact SARIMAX PCA weights to render **Global Mean `|SHAP|` Bars**, **Exact Additive Waterfall (`E[f(x)] -> f(x)`)**, **Beeswarm Dispersion**, and **Top-Driver Dependence Plots**.
 - **Full 2-Year EDA (`eda.py`):** Summary statistics, correlation matrix, 2-year distributions, NY-local 6-metric diurnal profiles, 12-month seasonal curves, and temporal ACF (`1h..48h`) lag diagnostics.
 - **CI/CD & Always-Awake Automation (`.github/workflows/`):**
@@ -100,7 +101,8 @@ Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML 
 | `graph.py` / `state.py` | Conditional LangGraph `StateGraph` orchestration & shared `AgentWeatherState` |
 | `forecast_agent.py` | Champion sync, auto-freshness, NY-local solar trajectory & `±RMSE` uncertainty bands |
 | `alert_agent.py` | Deterministic 6-metric hazard rules + SHAP drivers + Groq safety summary |
-| `weather_report_agent.py` | Groq `openai/gpt-oss-120b` news briefing + deterministic fallback |
+| `weather_report_agent.py` | Schema-first `WeatherReportSchema`, Compliance Critic guard & deterministic fallback |
+| `copilot_agent.py` | Grounded `@tool` calling Q&A copilot over forecasts, SHAP, benchmarks & drift |
 | `drift_agent.py` | 5-metric KS data drift + rolling 24h residual model drift + team webhook & 12h cooldown |
 | `eda.py` / `explainability.py` | 2-year EDA (diurnal, seasonal, ACF) & family-native Global/Local SHAP |
 | `app.py` | 4-tab Streamlit production dashboard + Verification & Simulation Lab |

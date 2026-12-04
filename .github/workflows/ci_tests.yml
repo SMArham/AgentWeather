@@ -28,7 +28,7 @@ jobs:
 
       - name: Syntax Check & Offline Pipeline Tests
         run: |
-          python -m py_compile utils.py feature_pipeline.py models_zoo.py training_pipeline.py forecast_agent.py alert_agent.py weather_report_agent.py drift_agent.py graph.py eda.py explainability.py app.py test_pipeline.py
+          python -m py_compile utils.py feature_pipeline.py models_zoo.py training_pipeline.py forecast_agent.py alert_agent.py weather_report_agent.py drift_agent.py state.py graph.py copilot_agent.py eda.py explainability.py app.py test_pipeline.py
           python -c "from feature_pipeline import run_feature_pipeline; run_feature_pipeline('New York')"
           python training_pipeline.py
           python test_pipeline.py

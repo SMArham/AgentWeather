@@ -31,6 +31,7 @@ from feature_pipeline import (
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
+from copilot_agent import ask_agentweather_copilot
 from explainability import compute_shap_importance, compute_local_shap_explanation, compute_shap_full_bundle
 
 
@@ -107,6 +108,8 @@ def test_langgraph_and_pkt_timezone():
     ny_night_uvs = [r["uv_index"] for r in traj if int(r["ny_local_time"][:2]) in (0, 1, 2, 3, 22, 23)]
     assert (not ny_day_uvs or max(ny_day_uvs) > 0.0) and all(u == 0.0 for u in ny_night_uvs), f"NY solar cycle inverted: day={ny_day_uvs}, night={ny_night_uvs}"
     assert "PKT" in state.get("weather_report", ""), "Weather report missing PKT label!"
+    assert int(state.get("report_quality_score", 0)) >= 80, f"Low compliance critic score: {state.get('report_quality_score')}"
+    assert "km/h" not in state.get("weather_report", "").lower() and "m/s" in state.get("weather_report", "").lower(), "Wind units mismatch in report!"
     assert isinstance(state.get("drift_detected"), bool), "Drift detection boolean missing!"
     assert 0.0 <= state.get("data_drift_score", -1.0) <= 1.0, "Invalid KS drift score!"
     assert state.get("schema_verified") is True and int(state.get("feature_count", 0)) >= 20, "Training-serving schema parity failed!"
@@ -191,6 +194,23 @@ def test_tiered_imputation_and_peak_validation():
     )
 
 
+def test_tool_calling_copilot():
+    print("[TEST 8/8] Testing Tool-Calling Weather Copilot (@tool loop, Bounded Memory & Offline Fallback)...")
+    sample_state = {"forecast": {"temperature": 10.5, "aqi": 45.0, "humidity": 55.0, "wind_speed": 3.5, "uv_index": 1.4, "precipitation": 0.0, "rain_probability": 5.0}, "alerts": [], "data_drift_score": 0.35, "model_drift_score": 0.85, "drift_detected": False, "schema_verified": True}
+    live_res = ask_agentweather_copilot(
+        "Explain temperature drivers using SHAP and check which model is champion for temperature.",
+        state=sample_state,
+        chat_history=[{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello! Ready to inspect New York telemetry."}],
+    )
+    assert live_res.get("answer") and len(live_res.get("tools_used", [])) >= 1, f"Copilot tool retrieval failed: {live_res}"
+
+    offline_shap = ask_agentweather_copilot("Why did temperature predict this value in SHAP?", state=sample_state, skip_llm=True)
+    assert offline_shap["used_llm"] is False and "get_shap_explainability_tool" in offline_shap["tools_used"], "Offline SHAP copilot fallback failed!"
+    offline_models = ask_agentweather_copilot("Which champion model won RMSE benchmark?", state=sample_state, skip_llm=True)
+    assert "get_model_tournament_tool" in offline_models["tools_used"] and "RMSE" in offline_models["answer"], "Offline benchmark copilot fallback failed!"
+    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool fallbacks passed!")
+
+
 if __name__ == "__main__":
     print("=== STARTING AGENTWEATHER FULL SYSTEM VERIFICATION (NEW YORK) ===")
     test_live_data_ingestion()
@@ -200,4 +220,5 @@ if __name__ == "__main__":
     test_hazard_alerts_and_shap_edge_cases()
     test_logging_ledgers()
     test_tiered_imputation_and_peak_validation()
-    print("=== ALL 7/7 VERIFICATION SUITES PASSED (100% HEALTHY) ===")
+    test_tool_calling_copilot()
+    print("=== ALL 8/8 VERIFICATION SUITES PASSED (100% HEALTHY) ===")

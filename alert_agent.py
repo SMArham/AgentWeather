@@ -5,9 +5,24 @@ for General Public, Sensitive Groups, and Outdoor Workers, grounded with SHAP dr
 Surfaces Groq LLM public-safety synthesis in AgentWeatherState with deterministic fallback.
 """
 import time
+from pydantic import BaseModel, Field
+from langchain_core.prompts import ChatPromptTemplate
 from state import AgentWeatherState
 from explainability import get_top_shap_drivers
-from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
+from utils import log_agent_call, get_pkt_now, get_secret, get_groq_llm, sanitize_error
+
+
+class AlertSummarySchema(BaseModel):
+    """Structured public-safety advisory generated when environmental hazard thresholds fire."""
+
+    public_safety_summary: str = Field(description="2 crisp public-safety sentences naming hazardous metrics and key SHAP drivers")
+    priority_action: str = Field(description="1 immediate action for affected groups")
+
+
+_ALERT_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "You are a meteorological safety officer for {city}. Summarize hazard alerts accurately without HTML."),
+    ("human", "Summarize these {count} hazard alerts and their SHAP drivers concisely: {alerts}"),
+])
 
 _METRIC_KEY_MAP = {
     "AQI": "aqi",
@@ -120,26 +135,18 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
     # Optional Groq LLM enrichment surfaced directly in state with strict fallback & failure logging
     groq_key = get_secret("GROQ_API_KEY")
     if alerts and groq_key and not state.get("skip_llm"):
-        prompt = f"Summarize these {len(alerts)} weather hazard alerts and their SHAP drivers for {city} in 2 crisp public-safety sentences: {alerts}"
+        prompt_summary = f"AlertSummarySchema synthesis for {len(alerts)} hazards in {city}"
         try:
-            from langchain_groq import ChatGroq
-            llm = ChatGroq(
-                model="openai/gpt-oss-120b",
-                api_key=groq_key,
-                temperature=0.2,
-                max_tokens=500,
-                reasoning_effort="low",
-                timeout=12,
-                max_retries=2,
-            )
-            resp = llm.invoke(prompt)
-            alert_summary = str(resp.content).replace("<", "&lt;").replace(">", "&gt;").strip()
+            llm = get_groq_llm(temperature=0.2, max_tokens=500, timeout=12)
+            chain = _ALERT_PROMPT | llm.with_structured_output(AlertSummarySchema, method="json_schema")
+            structured = chain.invoke({"city": city, "count": len(alerts), "alerts": alerts})
+            alert_summary = f"{structured.public_safety_summary} Priority Action: {structured.priority_action}".replace("<", "&lt;").replace(">", "&gt;").strip()
             if not alert_summary:
                 raise ValueError("Empty LLM alert summary")
-            log_agent_call("AlertAgent", prompt, alert_summary, time.time() - t0, status="SUCCESS")
+            log_agent_call("AlertAgent", prompt_summary, alert_summary, time.time() - t0, status="SUCCESS")
         except Exception as e:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
-            log_agent_call("AlertAgent", prompt, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=sanitize_error(e))
+            log_agent_call("AlertAgent", prompt_summary, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=sanitize_error(e))
     else:
         if alerts:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)

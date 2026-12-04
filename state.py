@@ -20,6 +20,7 @@ class AgentWeatherState(TypedDict, total=False):
     alert_summary: str
     weather_report: str
     weather_report_skipped: bool
+    report_quality_score: int
     data_drift_score: float
     model_drift_score: float
     drift_detected: bool

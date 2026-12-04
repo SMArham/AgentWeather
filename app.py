@@ -21,6 +21,7 @@ from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import run_weather_report_agent
 from drift_agent import run_drift_agent
+from copilot_agent import ask_agentweather_copilot
 from explainability import compute_shap_full_bundle
 from feature_pipeline import validate_imputation_quality
 from eda import (
@@ -192,6 +193,7 @@ with tab_main:
         col_rep, col_alt = st.columns([1.25, 1])
         with col_rep:
             st.markdown(state.get("weather_report", "Report pending..."))
+            st.caption(f"🛡️ Schema-First Structured Output · Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
         with col_alt:
             st.markdown("### 🚨 Agent Activity & Hazard Alerts")
             alerts = state.get("alerts", [])
@@ -232,6 +234,46 @@ with tab_main:
                 st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), width="stretch")
             with c4:
                 st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index (NY Local Daylight)", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
+
+        with st.expander("💬 Ask AgentWeather Copilot (Tool-Calling Q&A over Forecast, SHAP & Telemetry)", expanded=False):
+            st.caption("Uses bounded LangChain `@tool` calls (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`) + session memory.")
+            chat_hist = st.session_state.setdefault("copilot_history", [])
+            qc1, qc2, qc3 = st.columns(3)
+            preset_q = None
+            if qc1.button("Why was today's Temperature predicted?", width="stretch"):
+                preset_q = "Why did the model predict today's New York temperature based on SHAP?"
+            if qc2.button("Which champion models won?", width="stretch"):
+                preset_q = "Compare champion model RMSE vs 24h Naive baseline across all 6 metrics."
+            if qc3.button("Check 48h telemetry & drift health", width="stretch"):
+                preset_q = "Summarize New York weather over the last 48 hours and current drift status."
+
+            with st.form("copilot_query_form", clear_on_submit=True):
+                user_q = st.text_input("Ask a question about New York weather, SHAP drivers, models, or drift:", placeholder="e.g., What drives AQI forecasts right now?")
+                submitted = st.form_submit_button("Ask AgentWeather Copilot", width="stretch")
+
+            active_q = preset_q or (user_q.strip() if submitted and user_q.strip() else None)
+            if active_q:
+                allowed, msg = _allow_action("copilot_chat", cooldown_sec=6, max_per_session=12)
+                if not allowed:
+                    st.warning(msg)
+                else:
+                    reply = ask_agentweather_copilot(active_q, state=state, chat_history=chat_hist)
+                    chat_hist.append({"role": "user", "content": active_q})
+                    chat_hist.append({
+                        "role": "assistant",
+                        "content": reply["answer"],
+                        "tools": reply.get("tools_used", []),
+                        "latency": reply.get("latency_sec", 0.0),
+                    })
+                    st.session_state["copilot_history"] = chat_hist[-8:]
+                    st.rerun()
+
+            for msg_item in reversed(chat_hist[-6:]):
+                if msg_item["role"] == "user":
+                    st.markdown(f"**🧑 You:** {msg_item['content']}")
+                else:
+                    tools_tag = f" *(Tools: `{', '.join(msg_item['tools'])}` · {msg_item.get('latency', 0)}s)*" if msg_item.get("tools") else ""
+                    st.info(f"**🤖 AgentWeather Copilot:**{tools_tag}\n\n{msg_item['content']}")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
