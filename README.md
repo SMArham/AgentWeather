@@ -33,18 +33,19 @@
 ```mermaid
 flowchart LR
     A["OpenWeather + AQICN + Open-Meteo APIs"] --> B["feature_pipeline.py\nUTC Floor, Hourly Mean, Range Check, Tiered Imputation"]
-    B --> C["Hopsworks Feature Store v5\n(17,536+ Clean Hourly Rows)"]
+    B --> C["Hopsworks Feature Store v5\n(17,538+ Clean Hourly Rows + Bootstrap Cache)"]
     C --> D["training_pipeline.py\nOne Model Per Metric (3 Families vs Naive)"]
     D --> E["Hopsworks Model Registry\n(0.5% Improvement Gate + Atomic Sync)"]
-    E --> F["LangGraph StateGraph (graph.py)"]
-    F --> G["Forecast Agent\n24h KPI + NY Solar Curve + +/-RMSE Bands"]
+    E --> F["LangGraph StateGraph (Annotated Reducer)"]
+    F --> G["Forecast Agent\n24h KPI + Schema Parity Check + +/-RMSE Bands"]
     G --> H["Alert Agent\n6-Metric Hazards + SHAP Drivers + LLM Summary"]
     H -->|"Alerts or Daily Briefing"| I["Weather Report Agent\nGroq gpt-oss-120b + Safe Fallback"]
     H -->|"Quiet Hourly Run"| J["Carry Forward Briefing"]
-    I --> K["Drift Agent\nKS Drift + Rolling 24h Residual Drift + Team Alert"]
-    J --> K
+    H -->|"Parallel Fan-Out"| K["Drift Agent\nKS Drift + Rolling 24h Residual Drift + Webhook"]
     K -->|"Drift Breach (>12h Cooldown)"| D
-    K --> L["Streamlit Cloud Dashboard (app.py)\n2y EDA, ACF, Exact SHAP & Cloud Logs"]
+    I --> L["Streamlit Cloud Dashboard (app.py)\nShared Cache, Waterfall/Beeswarm SHAP & 2y EDA"]
+    J --> L
+    K --> L
 ```
 
 ---
@@ -76,16 +77,16 @@ Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML 
 ---
 
 ## 🤖 Multi-Agent System, Exact SHAP & MLOps Automation
-- **Conditional LangGraph Routing (`graph.py`, `state.py`):**
-  - **`forecast_agent.py`:** Cold-start syncs champions from Hopsworks Model Registry, auto-refreshes stale caches (>90m), computes NY-local solar trajectory curves, and attaches `±1×RMSE` uncertainty bands.
+- **Hybrid Parallel + Conditional LangGraph Routing (`graph.py`, `state.py`):**
+  - **`forecast_agent.py`:** Cold-start hydrates `bootstrap/` cache (`<1s`) & background-syncs Hopsworks Model Registry, verifies 100% training-serving feature schema parity (`schema_verified`), computes NY-local solar curves, and attaches `±1×RMSE` uncertainty bands.
   - **`alert_agent.py`:** Evaluates deterministic 6-metric hazard rules, attaches top local SHAP feature drivers (`drivers`), and surfaces Groq `openai/gpt-oss-120b` public-safety summaries (`alert_summary`).
-  - **`weather_report_agent.py`:** Runs conditionally when alerts fire or during daily briefing hours, generating sanitized Markdown weather broadcasts with deterministic fallback.
-  - **`drift_agent.py`:** Monitors KS Data Drift across 5 continuous metrics and rolling 24h Forecast Ledger residual drift (`val_rmse` ratio) with `TEAM_WEBHOOK_URL` alerts and a simulation-isolated 12h retraining cooldown.
-- **Family-Native SHAP (`explainability.py`):** Uses `shap.LinearExplainer` for Ridge pipelines, `shap.GradientExplainer` over `(batch, seq_len, F)` tensors for PyTorch LSTM, `shap.TreeExplainer` for Random Forest, and exact linear PCA weights for SARIMAX.
+  - **`weather_report_agent.py` & `drift_agent.py` (Parallel Fan-Out via `Annotated` Reducer):** Weather Report (conditional on hazards/daily schedule) executes concurrently with Drift Surveillance (`KS Data Drift` + `48h-bounded Rolling Residual Drift` + `TEAM_WEBHOOK_URL`), joined via `operator.add` reducer on `agent_logs` with LangSmith metadata tags.
+- **Full Family-Native SHAP Suite (`explainability.py`):** Uses `TreeExplainer`, `LinearExplainer`, `GradientExplainer` (sequence LSTM), and exact SARIMAX PCA weights to render **Global Mean `|SHAP|` Bars**, **Exact Additive Waterfall (`E[f(x)] -> f(x)`)**, **Beeswarm Dispersion**, and **Top-Driver Dependence Plots**.
 - **Full 2-Year EDA (`eda.py`):** Summary statistics, correlation matrix, 2-year distributions, NY-local 6-metric diurnal profiles, 12-month seasonal curves, and temporal ACF (`1h..48h`) lag diagnostics.
-- **CI/CD Pipelines (`.github/workflows/`):**
-  - `feature_pipeline.yml`: Hourly (`0 * * * *`) ingestion + conditional LangGraph cycle with `actions/cache@v4` and concurrency locks.
+- **CI/CD & Always-Awake Automation (`.github/workflows/`):**
+  - `feature_pipeline.yml`: Hourly (`0 * * * *`) ingestion + hybrid LangGraph cycle with `actions/cache@v4`.
   - `training_pipeline.yml`: Daily (`0 19 * * *` / `00:00 PKT`) + drift-triggered 3-family training with 0.5% Hopsworks quota protection.
+  - `keep_awake.yml`: Automated Playwright headless Chromium keep-alive (`0 */4 * * *`) preventing Streamlit Community Cloud free-tier sleep.
   - `ci_tests.yml`: Automated syntax & 7-suite pipeline verification on every push/PR to `main`.
 
 ---

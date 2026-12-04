@@ -163,6 +163,11 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             run_training_pipeline(city)
         training_meta = joblib.load(REPORT_FILE)
 
+    required_features = sorted({
+        col for m in TARGET_METRICS if m in training_meta for col in training_meta[m].get("features_used", [])
+    })
+    schema_verified = bool(required_features) and all(col in df_city.columns for col in required_features)
+
     forecasts = {}
     uncertainty = {}
     for metric in TARGET_METRICS:
@@ -204,11 +209,19 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     df_trajectory = generate_24h_trajectory(latest_row, forecasts, uncertainty=uncertainty)
     log_forecast_ledger(city, forecasts)
 
-    state["forecast"] = forecasts
-    state["forecast_uncertainty"] = uncertainty
-    state["forecast_trajectory"] = df_trajectory.to_dict(orient="records")
-    state["timestamp"] = get_pkt_now().isoformat()
-    logs = state.get("agent_logs", [])
-    logs.append({"agent": "ForecastAgent", "timestamp_pkt": get_pkt_now().isoformat(), "city": city})
-    state["agent_logs"] = logs
-    return state
+    return {
+        "forecast": forecasts,
+        "forecast_uncertainty": uncertainty,
+        "forecast_trajectory": df_trajectory.to_dict(orient="records"),
+        "timestamp": get_pkt_now().isoformat(),
+        "schema_verified": schema_verified,
+        "feature_count": len(required_features),
+        "serving_source": "Hopsworks Feature Store + Aligned Bootstrap Cache",
+        "agent_logs": [{
+            "agent": "ForecastAgent",
+            "timestamp_pkt": get_pkt_now().isoformat(),
+            "city": city,
+            "schema_verified": schema_verified,
+            "feature_count": len(required_features),
+        }],
+    }

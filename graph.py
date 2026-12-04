@@ -38,7 +38,7 @@ def _route_after_alert(state: AgentWeatherState) -> Literal["weather_report_agen
     return "carry_forward_report" if has_today else "weather_report_agent"
 
 
-def _carry_forward_report(state: AgentWeatherState) -> AgentWeatherState:
+def _carry_forward_report(state: AgentWeatherState) -> dict:
     """Reuses today's latest WeatherReportAgent briefing when no new alert requires an extra LLM call."""
     recent_calls = read_ledger_records(AGENT_CALL_LOG_FILE, limit=15)
     latest_rep = ""
@@ -48,16 +48,15 @@ def _carry_forward_report(state: AgentWeatherState) -> AgentWeatherState:
             break
     if not latest_rep:
         return run_weather_report_agent(state)
-    state["weather_report"] = latest_rep
-    state["weather_report_skipped"] = True
-    logs = state.get("agent_logs", [])
-    logs.append({"agent": "WeatherReportAgent", "timestamp_pkt": get_pkt_now().isoformat(), "status": "CARRIED_FORWARD"})
-    state["agent_logs"] = logs
-    return state
+    return {
+        "weather_report": latest_rep,
+        "weather_report_skipped": True,
+        "agent_logs": [{"agent": "WeatherReportAgent", "timestamp_pkt": get_pkt_now().isoformat(), "status": "CARRIED_FORWARD"}],
+    }
 
 
 def build_agentweather_graph():
-    """Compiles the conditional-routing LangGraph StateGraph."""
+    """Compiles the hybrid conditional + parallel LangGraph StateGraph (Report & Drift execute concurrently)."""
     workflow = StateGraph(AgentWeatherState)
     workflow.add_node("forecast_agent", run_forecast_agent)
     workflow.add_node("alert_agent", run_alert_agent)
@@ -75,8 +74,10 @@ def build_agentweather_graph():
             "carry_forward_report": "carry_forward_report",
         },
     )
-    workflow.add_edge("weather_report_agent", "drift_agent")
-    workflow.add_edge("carry_forward_report", "drift_agent")
+    # Parallel fan-out: Drift surveillance runs concurrently with conditional weather briefing
+    workflow.add_edge("alert_agent", "drift_agent")
+    workflow.add_edge("weather_report_agent", END)
+    workflow.add_edge("carry_forward_report", END)
     workflow.add_edge("drift_agent", END)
 
     return workflow.compile()
@@ -88,15 +89,21 @@ def run_agentweather_graph(
     force_report: bool = True,
 ) -> AgentWeatherState:
     """
-    Executes the compiled LangGraph multi-agent pipeline, loading prior ledger state
-    and optionally dispatching retraining if drift crosses threshold outside cooldown.
+    Executes the compiled LangGraph multi-agent pipeline with LangSmith run metadata
+    and optional drift-triggered retraining outside the 12h cooldown.
     """
     prior_ledgers = read_merged_ledger_records("forecast_ledger", FORECAST_LEDGER_FILE, limit=1)
     prior_features = prior_ledgers[-1].get("predictions", {}) if prior_ledgers else {}
 
     app_graph = build_agentweather_graph()
+    run_config = {
+        "run_name": f"AgentWeather-{city}",
+        "tags": ["agentweather", "langgraph", "hourly" if not force_report else "interactive"],
+        "metadata": {"city": city, "retrain_on_drift": retrain_on_drift, "force_report": force_report},
+    }
     result = app_graph.invoke(
-        AgentWeatherState(city=city, features=prior_features, force_report=force_report, agent_logs=[])
+        AgentWeatherState(city=city, features=prior_features, force_report=force_report, agent_logs=[]),
+        config=run_config,
     )
 
     if retrain_on_drift and result.get("drift_detected"):

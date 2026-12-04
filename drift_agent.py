@@ -168,18 +168,16 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     if not drift_detected:
         log_drift_event(worst_metric, "Data Drift (KS-Test)", data_drift_score, DATA_DRIFT_KS_THRESHOLD, "Healthy - Within Threshold")
 
-    state["data_drift_score"] = data_drift_score
-    state["model_drift_score"] = model_drift_score
-    state["drift_detected"] = drift_detected
-    state["team_drift_alert"] = " | ".join(team_msgs)
-
-    logs = state.get("agent_logs", [])
-    logs.append({
-        "agent": "DriftAgent",
-        "timestamp_pkt": get_pkt_now().isoformat(),
-        "data_drift_ks": data_drift_score,
-        "model_drift_ratio": model_drift_score,
+    return {
+        "data_drift_score": data_drift_score,
+        "model_drift_score": model_drift_score,
         "drift_detected": drift_detected,
-    })
-    state["agent_logs"] = logs
-    return state
+        "team_drift_alert": " | ".join(team_msgs),
+        "agent_logs": [{
+            "agent": "DriftAgent",
+            "timestamp_pkt": get_pkt_now().isoformat(),
+            "data_drift_ks": data_drift_score,
+            "model_drift_ratio": model_drift_score,
+            "drift_detected": drift_detected,
+        }],
+    }

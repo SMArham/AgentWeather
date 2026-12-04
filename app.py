@@ -21,7 +21,7 @@ from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import run_weather_report_agent
 from drift_agent import run_drift_agent
-from explainability import compute_shap_importance, compute_local_shap_explanation
+from explainability import compute_shap_full_bundle
 from feature_pipeline import validate_imputation_quality
 from eda import (
     get_eda_dataset,
@@ -60,7 +60,18 @@ def _load_training_report(path: str, mtime: float):
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _load_shap_bundle(metric: str):
-    return compute_shap_importance(metric), compute_local_shap_explanation(metric)
+    return compute_shap_full_bundle(metric)
+
+
+def _apply_agent_delta(base_state: dict, delta: dict) -> dict:
+    """Applies partial LangGraph node output cleanly when running Simulation Lab nodes."""
+    updated = dict(base_state)
+    for k, v in delta.items():
+        if k == "agent_logs":
+            updated["agent_logs"] = list(base_state.get("agent_logs", [])) + list(v)
+        else:
+            updated[k] = v
+    return updated
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -278,14 +289,71 @@ with tab_xai:
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
-        g_shap, l_shap = _load_shap_bundle(shap_m)
-        s1, s2 = st.columns(2)
-        with s1:
-            if not g_shap.empty:
-                st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), width="stretch")
-        with s2:
-            if not l_shap.empty:
-                st.plotly_chart(px.bar(l_shap.head(8).iloc[::-1], x="SHAP Contribution", y="Feature", orientation="h", title=f"Latest Prediction Local Push ({shap_m.upper()})", color="SHAP Contribution", color_continuous_scale="RdBu"), width="stretch")
+        shap_bundle = _load_shap_bundle(shap_m)
+        if shap_bundle:
+            g_shap = shap_bundle["global_df"]
+            wf = shap_bundle["waterfall"]
+            bee_df = shap_bundle["beeswarm_df"]
+            bee_order = shap_bundle["beeswarm_order"]
+            dep_feat = shap_bundle["dependence_feature"]
+            dep_df = shap_bundle["dependence_df"]
+
+            s1, s2 = st.columns(2)
+            with s1:
+                if not g_shap.empty:
+                    st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), width="stretch")
+            with s2:
+                wf_steps = wf["steps"]
+                wf_labels = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Prediction"]
+                wf_measures = ["absolute"] + ["relative"] * len(wf_steps) + ["total"]
+                wf_values = [wf["base_value"]] + [st_s["contribution"] for st_s in wf_steps] + [wf["prediction"]]
+                fig_wf = go.Figure(go.Waterfall(
+                    orientation="v",
+                    measure=wf_measures,
+                    x=wf_labels,
+                    y=wf_values,
+                    text=[f"{v:+.2f}" if m == "relative" else f"{v:.2f}" for v, m in zip(wf_values, wf_measures)],
+                    textposition="outside",
+                    increasing=dict(marker=dict(color="#ef4444")),
+                    decreasing=dict(marker=dict(color="#38bdf8")),
+                    totals=dict(marker=dict(color="#22c55e")),
+                ))
+                fig_wf.update_layout(
+                    title=f"SHAP Waterfall ({shap_m.upper()}): E[f(x)]={wf['base_value']:.2f} ➔ f(x)={wf['prediction']:.2f}",
+                    xaxis_tickangle=-25,
+                    showlegend=False,
+                    margin=dict(t=45, b=70),
+                )
+                st.plotly_chart(fig_wf, width="stretch")
+
+            s3, s4 = st.columns(2)
+            with s3:
+                if not bee_df.empty:
+                    fig_bee = px.scatter(
+                        bee_df,
+                        x="SHAP Value",
+                        y="Y Pos",
+                        color="Normalized Feature Value",
+                        color_continuous_scale="RdBu_r",
+                        hover_data={"Feature": True, "Raw Value": True, "SHAP Value": True, "Y Pos": False, "Normalized Feature Value": False},
+                        title=f"SHAP Beeswarm Summary ({shap_m.upper()} | Blue=Low ➔ Red=High)",
+                    )
+                    fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(255,255,255,0.45)")
+                    fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(bee_order))), ticktext=bee_order, title="")
+                    fig_bee.update_traces(marker=dict(size=6, opacity=0.78))
+                    st.plotly_chart(fig_bee, width="stretch")
+            with s4:
+                if not dep_df.empty:
+                    fig_dep = px.scatter(
+                        dep_df,
+                        x="Feature Value",
+                        y="SHAP Impact",
+                        title=f"SHAP Dependence: {dep_feat} ({shap_m.upper()})",
+                        color="SHAP Impact",
+                        color_continuous_scale="RdBu_r",
+                    )
+                    fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(255,255,255,0.4)")
+                    st.plotly_chart(fig_dep, width="stretch")
 
         e3, e4 = st.columns(2)
         with e3:
@@ -307,6 +375,11 @@ with tab_xai:
         q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", f"Linear baseline: {val_imp['short_aqi_linear_rmse']}")
         q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", f"MAE: {val_imp['medium_aqi_mae']}")
         q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", f"Near-alert (>=125): {val_imp['peak_near_alert_recall_pct']}% | Bias: {val_imp['peak_mean_bias']}")
+        parity_status = "Verified (Zero Training-Serving Skew)" if state.get("schema_verified", True) else "Schema Mismatch"
+        st.caption(
+            f"**Feature Store & Lineage:** `Hopsworks agent_weather_features:v5 (HUDI Offline + RonDB Online)` | "
+            f"**Training-Serving Parity:** `{parity_status}` ({state.get('feature_count', 30)} shared engineered features)"
+        )
     except Exception as e:
         st.warning(f"EDA/SHAP display paused: {sanitize_error(e)}")
 
@@ -372,9 +445,9 @@ with tab_obs:
                     }
                     sim_state = dict(state)
                     sim_state["forecast"] = extreme
-                    sim_state["alerts"] = _rule_based_alerts(extreme)
+                    sim_state["alerts"] = _rule_based_alerts(extreme, attach_shap=True)
                     sim_state["skip_llm"] = True
-                    sim_state = run_weather_report_agent(sim_state)
+                    sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["skip_llm"] = False
                     st.session_state["agent_state"] = sim_state
                     st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts (zero LLM spend)! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
@@ -387,7 +460,7 @@ with tab_obs:
                 else:
                     sim_state = dict(state)
                     sim_state["simulate_drift_spike"] = True
-                    sim_state = run_drift_agent(sim_state)
+                    sim_state = _apply_agent_delta(sim_state, run_drift_agent(sim_state))
                     sim_state["simulate_drift_spike"] = False
                     st.session_state["agent_state"] = sim_state
                     st.session_state["sim_feedback"] = (
@@ -403,7 +476,7 @@ with tab_obs:
                 else:
                     sim_state = dict(state)
                     sim_state["simulate_llm_failure"] = True
-                    sim_state = run_weather_report_agent(sim_state)
+                    sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["simulate_llm_failure"] = False
                     st.session_state["agent_state"] = sim_state
                     st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."

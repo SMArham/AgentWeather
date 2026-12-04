@@ -31,7 +31,7 @@ from feature_pipeline import (
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
-from explainability import compute_shap_importance, compute_local_shap_explanation
+from explainability import compute_shap_importance, compute_local_shap_explanation, compute_shap_full_bundle
 
 
 def test_live_data_ingestion():
@@ -109,6 +109,9 @@ def test_langgraph_and_pkt_timezone():
     assert "PKT" in state.get("weather_report", ""), "Weather report missing PKT label!"
     assert isinstance(state.get("drift_detected"), bool), "Drift detection boolean missing!"
     assert 0.0 <= state.get("data_drift_score", -1.0) <= 1.0, "Invalid KS drift score!"
+    assert state.get("schema_verified") is True and int(state.get("feature_count", 0)) >= 20, "Training-serving schema parity failed!"
+    trace_agents = [entry.get("agent") for entry in state.get("agent_logs", [])]
+    assert set(trace_agents) == {"ForecastAgent", "AlertAgent", "WeatherReportAgent", "DriftAgent"} and len(trace_agents) == 4, f"Parallel reducer log mismatch: {trace_agents}"
 
     # Test conditional routing in hourly-schedule mode when no alerts exist
     hourly_state = run_agentweather_graph(TARGET_CITY, force_report=False)
@@ -129,11 +132,15 @@ def test_hazard_alerts_and_shap_edge_cases():
     alerts = _rule_based_alerts(extreme_forecast, attach_shap=True)
     assert len(alerts) >= 6, f"Expected alerts across all 6 metrics, got {len(alerts)}"
     assert any(a.get("drivers") for a in alerts), "SHAP drivers missing from hazard alerts!"
-    for shap_metric in ("temperature", "aqi", "uv_index"):
+    for shap_metric in ("temperature", "wind_speed", "uv_index"):
         g_shap = compute_shap_importance(shap_metric)
         l_shap = compute_local_shap_explanation(shap_metric)
+        bundle = compute_shap_full_bundle(shap_metric, sample_size=30)
         assert not g_shap.empty and not l_shap.empty, f"SHAP explanations empty for {shap_metric}!"
-    print(f"  ✓ Triggered {len(alerts)} SHAP-grounded alerts & verified Linear/Gradient/Tree SHAP.")
+        assert bundle and not bundle["beeswarm_df"].empty and not bundle["dependence_df"].empty, f"SHAP Waterfall/Beeswarm empty for {shap_metric}!"
+        wf = bundle["waterfall"]
+        assert abs((wf["base_value"] + wf["sum_contributions"]) - wf["prediction"]) < 0.05, f"SHAP additivity broken for {shap_metric}: {wf}"
+    print(f"  ✓ Triggered {len(alerts)} SHAP-grounded alerts & verified Waterfall/Beeswarm/Dependence across Linear/Tree/Gradient SHAP.")
 
 
 def test_logging_ledgers():

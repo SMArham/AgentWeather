@@ -51,7 +51,7 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
     groq_key = get_secret("GROQ_API_KEY")
     prompt = (
         f"You are a crisp TV weather anchor. Write a short, clear, easy-to-read, impactful news-style 24-hour weather report for {city} in simple English. "
-        f"Use exact numbers from this forecast: {forecast}. "
+        f"Use exact numbers and exact units (temperature in °C, humidity in %, aqi in US AQI, uv_index in UV Index, wind_speed in m/s, precipitation in mm, rain_probability in %, wind_deg in degrees) from this forecast: {forecast}. "
         f"Include these alerts clearly if any: {alerts}. "
         f"Header timestamp must show: {get_pkt_now().strftime('%d %B %Y, %I:%M %p PKT')}."
     )
@@ -83,12 +83,11 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
         report_text = _deterministic_report(city, forecast, alerts)
         log_agent_call("WeatherReportAgent", f"Fallback template briefing for {city}", report_text, time.time() - t0, status="SUCCESS")
 
-    state["weather_report"] = report_text
-    logs = state.get("agent_logs", [])
-    logs.append({
-        "agent": "WeatherReportAgent",
-        "timestamp_pkt": get_pkt_now().isoformat(),
-        "used_llm": bool(groq_key),
-    })
-    state["agent_logs"] = logs
-    return state
+    return {
+        "weather_report": report_text,
+        "agent_logs": [{
+            "agent": "WeatherReportAgent",
+            "timestamp_pkt": get_pkt_now().isoformat(),
+            "used_llm": bool(groq_key),
+        }],
+    }

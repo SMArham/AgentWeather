@@ -145,13 +145,12 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
         log_agent_call("AlertAgent", f"Rule evaluation for {city}", f"Triggered {len(alerts)} alerts (Deterministic Rule Engine)", time.time() - t0, status="SUCCESS")
 
-    state["alerts"] = alerts
-    state["alert_summary"] = alert_summary
-    logs = state.get("agent_logs", [])
-    logs.append({
-        "agent": "AlertAgent",
-        "timestamp_pkt": get_pkt_now().isoformat(),
-        "alerts_triggered": len(alerts),
-    })
-    state["agent_logs"] = logs
-    return state
+    return {
+        "alerts": alerts,
+        "alert_summary": alert_summary,
+        "agent_logs": [{
+            "agent": "AlertAgent",
+            "timestamp_pkt": get_pkt_now().isoformat(),
+            "alerts_triggered": len(alerts),
+        }],
+    }
