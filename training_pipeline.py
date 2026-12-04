@@ -64,10 +64,22 @@ def run_training_pipeline(city: str = "New York"):
             print(f"[Hopsworks Read Note v{HOPSWORKS_FG_VERSION}] {e}. Falling back to clean Feature Store cache / Open-Meteo.")
 
     if df is None:
-        if not os.path.exists(FEATURE_STORE_CSV):
+        from datetime import datetime, timezone
+        need_refresh = not os.path.exists(FEATURE_STORE_CSV)
+        if not need_refresh:
+            try:
+                df_tmp = pd.read_csv(FEATURE_STORE_CSV)
+                latest_ts = pd.to_datetime(df_tmp["timestamp"], format="ISO8601", utc=True).max()
+                now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+                if len(df_tmp) < 17000 or pd.isna(latest_ts) or (now_utc - latest_ts).total_seconds() > 7200:
+                    need_refresh = True
+                else:
+                    df = df_tmp
+            except Exception:
+                need_refresh = True
+        if need_refresh:
             from feature_pipeline import run_feature_pipeline
-            run_feature_pipeline(city)
-        df = pd.read_csv(FEATURE_STORE_CSV)
+            df = run_feature_pipeline(city)
 
     df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.floor("h")
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)

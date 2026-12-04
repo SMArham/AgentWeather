@@ -107,7 +107,7 @@ with col_h2:
 # Sidebar Status & Controls (Strictly Essential)
 st.sidebar.header("🕹️ Pipeline Control")
 st.sidebar.info(f"**Target City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hopsworks (`Agent_Weather1`)")
-refresh_btn = st.sidebar.button("🔄 Run LangGraph Agent Cycle", use_container_width=True)
+refresh_btn = st.sidebar.button("🔄 Run LangGraph Agent Cycle", width="stretch")
 
 if "agent_state" not in st.session_state:
     with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
@@ -138,7 +138,7 @@ if not df_traj.empty:
         data=df_traj.to_csv(index=False).encode("utf-8"),
         file_name="new_york_24h_forecast.csv",
         mime="text/csv",
-        use_container_width=True,
+        width="stretch",
     )
 
 # 1. Six Core Metric KPI Cards
@@ -187,14 +187,14 @@ with tab_main:
         if not df_traj.empty:
             c1, c2 = st.columns(2)
             with c1:
-                st.plotly_chart(px.line(df_traj, x="hour_offset", y=["temperature", "humidity"], title="Temperature (°C) & Humidity (%)", markers=True), use_container_width=True)
+                st.plotly_chart(px.line(df_traj, x="hour_offset", y=["temperature", "humidity"], title="Temperature (°C) & Humidity (%)", markers=True), width="stretch")
             with c2:
-                st.plotly_chart(px.area(df_traj, x="hour_offset", y="aqi", title="Air Quality Index (US AQI)", color_discrete_sequence=["#f59e0b"]), use_container_width=True)
+                st.plotly_chart(px.area(df_traj, x="hour_offset", y="aqi", title="Air Quality Index (US AQI)", color_discrete_sequence=["#f59e0b"]), width="stretch")
             c3, c4 = st.columns(2)
             with c3:
-                st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), use_container_width=True)
+                st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), width="stretch")
             with c4:
-                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), use_container_width=True)
+                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
@@ -220,7 +220,7 @@ with tab_models:
                     "Improvement": f"+{d['improvement_pct']}%",
                     "Registry": "✅ Updated" if d.get("replaced_registry") else "🛡️ Retained",
                 })
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
             sel_m = st.selectbox("Inspect 3-Family Breakdown for Metric:", list(report.keys()))
             if sel_m and "all_families" in report[sel_m]:
@@ -228,7 +228,7 @@ with tab_models:
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
                 fam_df = pd.DataFrame(fam_map).T.reset_index()
                 fam_df.columns = ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²"]
-                st.dataframe(fam_df, use_container_width=True, hide_index=True)
+                st.dataframe(fam_df, width="stretch", hide_index=True)
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
     else:
@@ -241,13 +241,13 @@ with tab_xai:
         e1, e2 = st.columns(2)
         with e1:
             st.markdown("**1. Descriptive Statistics (All 6 Metrics)**")
-            st.dataframe(compute_summary_statistics(df_eda), use_container_width=True)
+            st.dataframe(compute_summary_statistics(df_eda), width="stretch")
         with e2:
             st.markdown("**2. Feature Correlation Matrix**")
-            st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), use_container_width=True)
+            st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
 
         dist_m = st.selectbox("3. Inspect Historical Distribution:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
-        st.plotly_chart(px.histogram(df_eda.tail(3000), x=dist_m, nbins=35, title=f"New York Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), use_container_width=True)
+        st.plotly_chart(px.histogram(df_eda.tail(3000), x=dist_m, nbins=35, title=f"New York Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -255,10 +255,10 @@ with tab_xai:
         s1, s2 = st.columns(2)
         with s1:
             if not g_shap.empty:
-                st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), use_container_width=True)
+                st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), width="stretch")
         with s2:
             if not l_shap.empty:
-                st.plotly_chart(px.bar(l_shap.head(8).iloc[::-1], x="SHAP Contribution", y="Feature", orientation="h", title=f"Latest Prediction Local Push ({shap_m.upper()})", color="SHAP Contribution", color_continuous_scale="RdBu"), use_container_width=True)
+                st.plotly_chart(px.bar(l_shap.head(8).iloc[::-1], x="SHAP Contribution", y="Feature", orientation="h", title=f"Latest Prediction Local Push ({shap_m.upper()})", color="SHAP Contribution", color_continuous_scale="RdBu"), width="stretch")
 
         st.markdown("**5. Diurnal Hourly Averages (New York)**")
         st.line_chart(compute_diurnal_profiles(df_eda)[["temperature", "humidity", "wind_speed"]])
@@ -301,7 +301,7 @@ def _render_ledger_section(
         df_view = pd.DataFrame(flat)
     else:
         df_view = pd.DataFrame(ordered)
-    st.dataframe(df_view, use_container_width=True, hide_index=True)
+    st.dataframe(df_view, width="stretch", hide_index=True)
     with st.expander(f"Inspect Raw JSON ({os.path.basename(file_path)})"):
         st.json(ordered)
     return records
@@ -323,7 +323,7 @@ with tab_obs:
                 "Use these controlled triggers to verify fail-safe behaviors and real-time logging without modifying production schedules or API keys."
             )
             b1, b2, b3, b4 = st.columns(4)
-            if b1.button("🚨 Simulate Hazard Alerts", use_container_width=True):
+            if b1.button("🚨 Simulate Hazard Alerts", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
                     st.session_state["sim_feedback"] = f"⏳ {msg}"
@@ -343,7 +343,7 @@ with tab_obs:
                     st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts (zero LLM spend)! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
                 st.rerun()
 
-            if b2.button("⚠️ Inject Drift Error", use_container_width=True):
+            if b2.button("⚠️ Inject Drift Error", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
                     st.session_state["sim_feedback"] = f"⏳ {msg}"
@@ -359,7 +359,7 @@ with tab_obs:
                     )
                 st.rerun()
 
-            if b3.button("🤖 Simulate LLM Failure", use_container_width=True):
+            if b3.button("🤖 Simulate LLM Failure", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
                     st.session_state["sim_feedback"] = f"⏳ {msg}"
@@ -372,7 +372,7 @@ with tab_obs:
                     st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."
                 st.rerun()
 
-            if b4.button("🔄 Restore Live State", use_container_width=True):
+            if b4.button("🔄 Restore Live State", width="stretch"):
                 allowed, msg = _allow_action("live_refresh", cooldown_sec=15, max_per_session=15)
                 if not allowed:
                     st.session_state["sim_feedback"] = f"⏳ {msg}"

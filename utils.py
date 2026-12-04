@@ -486,7 +486,7 @@ def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 90) -> Li
                 if project:
                     fs = project.get_feature_store()
                     fg = fs.get_feature_group(name="agent_observability_logs", version=1)
-                    df_logs = safe_fg_read(fg, timeout_sec=12.0)
+                    df_logs = safe_fg_read(fg, timeout_sec=18.0)
                     parsed = []
                     if df_logs is not None and not df_logs.empty:
                         for _, r in df_logs.iterrows():

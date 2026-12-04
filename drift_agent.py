@@ -118,7 +118,8 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
         recent_drifts = read_merged_ledger_records("drift_log", DRIFT_LOG_FILE, limit=5)
         now_pkt = get_pkt_now()
         for ev in reversed(recent_drifts):
-            if "Triggered Automated Retraining" in ev.get("action", ""):
+            act = ev.get("action", "")
+            if "Triggered Automated Retraining" in act and "[SIMULATION]" not in act:
                 try:
                     ev_time = pd.to_datetime(ev["timestamp"]).tz_convert(now_pkt.tzinfo)
                     if (now_pkt - ev_time).total_seconds() < 12 * 3600:

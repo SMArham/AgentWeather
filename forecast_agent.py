@@ -8,7 +8,7 @@ import math
 import joblib
 import pandas as pd
 import numpy as np
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from state import AgentWeatherState
 from utils import log_forecast_ledger, get_pkt_now, sync_champions_from_hopsworks, CACHE_DIR
 
@@ -78,6 +78,15 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         df = run_feature_pipeline(city, force_backfill=True)
         from training_pipeline import run_training_pipeline
         run_training_pipeline(city)
+    else:
+        try:
+            latest_ts = pd.to_datetime(df[df["city"] == city]["timestamp"], format="ISO8601", utc=True).max()
+            now_utc_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            if pd.isna(latest_ts) or (now_utc_hour - latest_ts).total_seconds() > 5400:
+                from feature_pipeline import run_feature_pipeline
+                df = run_feature_pipeline(city)
+        except Exception:
+            pass
 
     df_city = df[df["city"] == city] if "city" in df.columns else df
     latest_row = df_city.iloc[-1]

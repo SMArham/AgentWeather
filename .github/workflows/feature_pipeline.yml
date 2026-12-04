@@ -5,6 +5,10 @@ on:
     - cron: '0 * * * *'  # Runs every hour
   workflow_dispatch:
 
+concurrency:
+  group: agentweather-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   ingest-and-forecast:
     runs-on: ubuntu-latest
@@ -18,6 +22,15 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+
+      - name: Restore Feature Store & Champion Cache
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: agentweather-v5-${{ github.workflow }}-${{ github.run_id }}
+          restore-keys: |
+            agentweather-v5-
 
       - name: Install dependencies
         run: |
