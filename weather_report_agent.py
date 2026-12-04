@@ -65,12 +65,15 @@ def run_weather_report_agent(state: AgentWeatherState) -> AgentWeatherState:
                 model="openai/gpt-oss-120b",
                 api_key=groq_key,
                 temperature=0.3,
-                max_tokens=450,
+                max_tokens=1500,
+                reasoning_effort="low",
                 timeout=15,
                 max_retries=2,
             )
             resp = llm.invoke(prompt + " Output clean plain markdown only without any HTML tags.")
-            report_text = str(resp.content).replace("<", "&lt;").replace(">", "&gt;")
+            report_text = str(resp.content).replace("<", "&lt;").replace(">", "&gt;").strip()
+            if not report_text:
+                raise ValueError("Empty LLM report response")
             log_agent_call("WeatherReportAgent", prompt, report_text, time.time() - t0, status="SUCCESS")
         except Exception as e:
             safe_err = sanitize_error(e)

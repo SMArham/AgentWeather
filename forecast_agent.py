@@ -11,7 +11,14 @@ import numpy as np
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from state import AgentWeatherState
-from utils import log_forecast_ledger, get_pkt_now, sync_champions_from_hopsworks, CACHE_DIR
+from utils import (
+    log_forecast_ledger,
+    get_pkt_now,
+    sync_champions_from_hopsworks,
+    trigger_background_mr_sync,
+    hydrate_cache_from_bootstrap,
+    CACHE_DIR,
+)
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
@@ -111,10 +118,11 @@ def generate_24h_trajectory(
 def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     city = state.get("city", "New York")
     print(f"[{get_pkt_now().strftime('%H:%M:%S PKT')}] [Forecast Agent] Forecasting 24h curve for {city}...")
+    hydrate_cache_from_bootstrap(include_models=True)
 
     if not os.path.exists(FEATURE_STORE_CSV):
         from feature_pipeline import run_feature_pipeline
-        run_feature_pipeline(city)
+        run_feature_pipeline(city, skip_hopsworks_write=True)
 
     df = pd.read_csv(FEATURE_STORE_CSV)
     if "city" not in df.columns or not (df["city"] == city).any():
@@ -128,7 +136,7 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             now_utc_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
             if pd.isna(latest_ts) or (now_utc_hour - latest_ts).total_seconds() > 5400:
                 from feature_pipeline import run_feature_pipeline
-                df = run_feature_pipeline(city)
+                df = run_feature_pipeline(city, skip_hopsworks_write=True)
         except Exception:
             pass
 
@@ -143,6 +151,8 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         if not synced:
             from training_pipeline import run_training_pipeline
             run_training_pipeline(city)
+    else:
+        trigger_background_mr_sync(MODEL_DIR, REPORT_FILE, TARGET_METRICS, city)
 
     training_meta = joblib.load(REPORT_FILE)
     trained_city = next(iter(training_meta.values()), {}).get("city")

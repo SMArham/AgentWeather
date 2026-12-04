@@ -68,6 +68,12 @@ def _load_imputation_validation(df_eda: pd.DataFrame):
     return validate_imputation_quality(df_eda)
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def _get_shared_agent_state(city: str) -> dict:
+    """Shares live LangGraph output across visitors for 30 minutes so every browser opens instantaneously."""
+    return dict(run_agentweather_graph(city))
+
+
 def _allow_action(action_key: str, cooldown_sec: int = 15, max_per_session: int = 12) -> tuple[bool, str]:
     """Per-session cooldown and cap to protect free API/LLM quotas on public dashboards."""
     history_map = st.session_state.setdefault("_action_history", {})
@@ -113,9 +119,9 @@ st.sidebar.info(f"**Target City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hops
 refresh_btn = st.sidebar.button("🔄 Run LangGraph Agent Cycle", width="stretch")
 
 if "agent_state" not in st.session_state:
-    with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
+    with st.spinner("Loading AgentWeather New York Dashboard..."):
         try:
-            st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+            st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
         except Exception as e:
             st.error(f"Pipeline execution error: {sanitize_error(e)}")
             st.stop()
@@ -126,7 +132,8 @@ elif refresh_btn:
     else:
         with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
             try:
-                st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+                _get_shared_agent_state.clear()
+                st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
             except Exception as e:
                 st.error(f"Pipeline execution error: {sanitize_error(e)}")
 
@@ -407,7 +414,8 @@ with tab_obs:
                 if not allowed:
                     st.session_state["sim_feedback"] = f"⏳ {msg}"
                 else:
-                    st.session_state["agent_state"] = run_agentweather_graph(TARGET_CITY)
+                    _get_shared_agent_state.clear()
+                    st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
                     st.session_state["sim_feedback"] = "✅ Restored clean live New York pipeline state."
                 st.rerun()
 

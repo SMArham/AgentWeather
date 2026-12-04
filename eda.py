@@ -6,7 +6,7 @@ Computes descriptive statistics, correlation matrices, NY-local diurnal profiles
 import os
 from zoneinfo import ZoneInfo
 import pandas as pd
-from utils import CACHE_DIR, TARGET_CITY
+from utils import CACHE_DIR, TARGET_CITY, hydrate_cache_from_bootstrap
 
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 NY_TZ = ZoneInfo("America/New_York")
@@ -15,9 +15,10 @@ ALL_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "prec
 
 def get_eda_dataset() -> pd.DataFrame:
     """Loads the 2-year New York Feature Store dataset for EDA."""
+    hydrate_cache_from_bootstrap(include_models=False)
     if not os.path.exists(FEATURE_STORE_CSV):
         from feature_pipeline import run_feature_pipeline
-        run_feature_pipeline(TARGET_CITY)
+        run_feature_pipeline(TARGET_CITY, skip_hopsworks_write=True)
     df = pd.read_csv(FEATURE_STORE_CSV)
     df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
     return df

@@ -13,7 +13,7 @@ import torch
 import torch.nn as nn
 import numpy as np
 import pandas as pd
-from utils import CACHE_DIR
+from utils import CACHE_DIR, hydrate_cache_from_bootstrap
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
@@ -32,6 +32,7 @@ class _LSTMShapWrapper(nn.Module):
 
 
 def _get_shap_values(metric: str, sample_size: int = 80):
+    hydrate_cache_from_bootstrap(include_models=True)
     if not (os.path.exists(REPORT_FILE) and os.path.exists(FEATURE_STORE_CSV)):
         return None, None, None
     report = joblib.load(REPORT_FILE)

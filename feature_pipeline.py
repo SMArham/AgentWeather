@@ -21,6 +21,7 @@ from utils import (
     fetch_open_meteo_history,
     get_hopsworks_project,
     safe_fg_read,
+    hydrate_cache_from_bootstrap,
     CACHE_DIR,
 )
 
@@ -430,13 +431,19 @@ def generate_historical_backfill(city: str = "New York", days: int = 14) -> pd.D
     return compute_engineered_features(pd.DataFrame(records), target_city=city)
 
 
-def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -> pd.DataFrame:
+def run_feature_pipeline(
+    city: str = "New York",
+    force_backfill: bool = False,
+    skip_hopsworks_write: bool = False,
+) -> pd.DataFrame:
     """
     Executes Feature Pipeline:
     1. Fetches live readings from OpenWeather, AQICN, and Open-Meteo (merged by source priority).
     2. Aligns to UTC exact hour, bridges any multi-hour gap via recent Open-Meteo archive, validates & imputes.
-    3. Syncs engineered features & `is_imputed` flags to Hopsworks Feature Store (v4).
+    3. Syncs engineered features & `is_imputed` flags to Hopsworks Feature Store (v5).
     """
+    if not force_backfill:
+        hydrate_cache_from_bootstrap(include_models=False)
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Ingesting and aligning features for {city}...")
     w_raw = fetch_raw_openweather(city)
     a_raw = fetch_raw_aqicn(city)
@@ -520,8 +527,8 @@ def run_feature_pipeline(city: str = "New York", force_backfill: bool = False) -
         f"Imputed rows: {int(df_features['is_imputed'].sum())}/{len(df_features)}"
     )
 
-    # Hopsworks Feature Store integration (v4 schema with is_imputed flags)
-    project = get_hopsworks_project()
+    # Hopsworks Feature Store integration (v5 schema with is_imputed flags)
+    project = get_hopsworks_project() if not skip_hopsworks_write else None
     if project:
         try:
             fs = project.get_feature_store()

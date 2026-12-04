@@ -67,6 +67,7 @@ def get_pkt_now() -> datetime:
 BASE_DIR = os.path.dirname(__file__)
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
+BOOTSTRAP_DIR = os.path.join(BASE_DIR, "bootstrap")
 os.makedirs(LOG_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -78,7 +79,49 @@ DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
 import threading
 import atexit
 
+_BOOTSTRAP_LOCK = threading.Lock()
+_HW_MR_SYNC_STARTED = False
+
+
+def _atomic_copy(src: str, dst: str) -> None:
+    import shutil
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = f"{dst}.tmp.{os.getpid()}.{threading.get_ident()}"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def hydrate_cache_from_bootstrap(include_models: bool = True) -> None:
+    """Hydrates local cache atomically from tracked bootstrap snapshots for sub-second cloud cold starts."""
+    with _BOOTSTRAP_LOCK:
+        cache_csv = os.path.join(CACHE_DIR, "feature_store_cache.csv")
+        boot_csv_gz = os.path.join(BOOTSTRAP_DIR, "feature_store_cache.csv.gz")
+        if not os.path.exists(cache_csv) and os.path.exists(boot_csv_gz):
+            import gzip
+            import shutil
+            tmp = f"{cache_csv}.tmp.{os.getpid()}"
+            with gzip.open(boot_csv_gz, "rb") as f_in, open(tmp, "wb") as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            os.replace(tmp, cache_csv)
+
+        if include_models:
+            cache_rep = os.path.join(CACHE_DIR, "training_report.joblib")
+            boot_rep = os.path.join(BOOTSTRAP_DIR, "training_report.joblib")
+            if not os.path.exists(cache_rep) and os.path.exists(boot_rep):
+                _atomic_copy(boot_rep, cache_rep)
+
+            boot_models_dir = os.path.join(BOOTSTRAP_DIR, "models")
+            cache_models_dir = os.path.join(CACHE_DIR, "models")
+            if os.path.isdir(boot_models_dir):
+                os.makedirs(cache_models_dir, exist_ok=True)
+                for fn in os.listdir(boot_models_dir):
+                    if fn.endswith(".joblib"):
+                        dst_m = os.path.join(cache_models_dir, fn)
+                        if not os.path.exists(dst_m):
+                            _atomic_copy(os.path.join(boot_models_dir, fn), dst_m)
+
 _HOPSWORKS_PROJECT_CACHE = None
+_HOPSWORKS_LOGIN_FAILED_AT = 0.0
 _HOPSWORKS_OBS_FG_CACHE = None
 _HOPSWORKS_LOCK = threading.RLock()
 _HOPSWORKS_LOG_LOCK = threading.Lock()
@@ -105,10 +148,13 @@ def get_hopsworks_project():
     Connects to Hopsworks Feature Store if API key is present (thread-safe cached).
     Returns None if running locally without cloud credentials.
     """
-    global _HOPSWORKS_PROJECT_CACHE
+    import time
+    global _HOPSWORKS_PROJECT_CACHE, _HOPSWORKS_LOGIN_FAILED_AT
     with _HOPSWORKS_LOCK:
         if _HOPSWORKS_PROJECT_CACHE is not None:
             return _HOPSWORKS_PROJECT_CACHE
+        if time.time() - _HOPSWORKS_LOGIN_FAILED_AT < 60.0:
+            return None
         api_key = get_secret("HOPSWORKS_API_KEY")
         project_name = get_secret("HOPSWORKS_PROJECT_NAME", "Agent_Weather1")
         host = get_secret("HOPSWORKS_HOST", "eu-west.cloud.hopsworks.ai")
@@ -124,6 +170,7 @@ def get_hopsworks_project():
             )
             return _HOPSWORKS_PROJECT_CACHE
         except Exception as e:
+            _HOPSWORKS_LOGIN_FAILED_AT = time.time()
             print(f"[Hopsworks] Running in local offline mode ({sanitize_error(e)}).")
             return None
 
@@ -473,7 +520,7 @@ def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]
     return records[-limit:]
 
 
-def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 90) -> List[Dict[str, Any]]:
+def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 300) -> List[Dict[str, Any]]:
     """Reads recent observability logs from Hopsworks agent_observability_logs with short caching."""
     import time
     if not get_secret("HOPSWORKS_API_KEY"):
@@ -486,7 +533,7 @@ def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 90) -> Li
                 if project:
                     fs = project.get_feature_store()
                     fg = fs.get_feature_group(name="agent_observability_logs", version=1)
-                    df_logs = safe_fg_read(fg, timeout_sec=18.0)
+                    df_logs = safe_fg_read(fg, timeout_sec=10.0)
                     parsed = []
                     if df_logs is not None and not df_logs.empty:
                         for _, r in df_logs.iterrows():
@@ -497,7 +544,7 @@ def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 90) -> Li
                             except Exception:
                                 continue
                     _HOPSWORKS_LOG_CACHE["records"] = parsed
-                    _HOPSWORKS_LOG_CACHE["timestamp"] = now
+                _HOPSWORKS_LOG_CACHE["timestamp"] = now
             except Exception:
                 _HOPSWORKS_LOG_CACHE["timestamp"] = now  # avoid repeated slow failures
         cached = [dict(r) for r in _HOPSWORKS_LOG_CACHE["records"] if r.get("_log_type") == log_type]
@@ -520,8 +567,7 @@ def read_merged_ledger_records(log_type: str, file_path: str, limit: int = 10, i
 
 
 def _download_latest_hw_joblib(mr, model_name: str, dest_path: str) -> bool:
-    """Downloads the latest version of a Hopsworks Model Registry artifact to dest_path."""
-    import shutil
+    """Downloads the latest version of a Hopsworks Model Registry artifact atomically to dest_path."""
     models = mr.get_models(model_name)
     if not models:
         return False
@@ -530,14 +576,18 @@ def _download_latest_hw_joblib(mr, model_name: str, dest_path: str) -> bool:
     for root, _, files in os.walk(dl_dir):
         for fname in files:
             if fname.endswith(".joblib"):
-                os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-                shutil.copy2(os.path.join(root, fname), dest_path)
+                _atomic_copy(os.path.join(root, fname), dest_path)
                 return True
     return False
 
 
 def sync_champions_from_hopsworks(
-    model_dir: str, report_file: str, target_metrics: List[str], city: str, timeout_sec: float = 45.0
+    model_dir: str,
+    report_file: str,
+    target_metrics: List[str],
+    city: str,
+    timeout_sec: float = 45.0,
+    overwrite: bool = False,
 ) -> bool:
     """Downloads registered champion models and training_report.joblib from Hopsworks within a hard timeout."""
     import concurrent.futures
@@ -548,19 +598,24 @@ def sync_champions_from_hopsworks(
             return False
         import joblib
         mr = project.get_model_registry()
-        if not os.path.exists(report_file):
+        if overwrite or not os.path.exists(report_file):
             if not _download_latest_hw_joblib(mr, "agentweather_training_report", report_file):
                 return False
         meta = joblib.load(report_file)
         trained_city = next(iter(meta.values()), {}).get("city")
         if trained_city and trained_city != city:
             return False
-        for metric in target_metrics:
-            dest = os.path.join(model_dir, f"{metric}_champion.joblib")
-            if not os.path.exists(dest):
-                if not _download_latest_hw_joblib(mr, f"agentweather_{metric}_champion", dest):
-                    return False
-        return True
+
+        to_fetch = [
+            (m, os.path.join(model_dir, f"{m}_champion.joblib"))
+            for m in target_metrics
+            if overwrite or not os.path.exists(os.path.join(model_dir, f"{m}_champion.joblib"))
+        ]
+        if not to_fetch:
+            return True
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+            futs = [pool.submit(_download_latest_hw_joblib, mr, f"agentweather_{m}_champion", dest) for m, dest in to_fetch]
+            return all(bool(f.result()) for f in futs)
 
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     future = ex.submit(_run_sync)
@@ -570,3 +625,24 @@ def sync_champions_from_hopsworks(
         return False
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
+
+
+def trigger_background_mr_sync(model_dir: str, report_file: str, target_metrics: List[str], city: str) -> None:
+    """Starts a single non-blocking Hopsworks MR refresh per process so web visitors never wait on cold boot."""
+    global _HW_MR_SYNC_STARTED
+    if _HW_MR_SYNC_STARTED or not get_secret("HOPSWORKS_API_KEY"):
+        return
+    _HW_MR_SYNC_STARTED = True
+    t = threading.Thread(
+        target=sync_champions_from_hopsworks,
+        kwargs={
+            "model_dir": model_dir,
+            "report_file": report_file,
+            "target_metrics": target_metrics,
+            "city": city,
+            "timeout_sec": 60.0,
+            "overwrite": True,
+        },
+        daemon=True,
+    )
+    t.start()

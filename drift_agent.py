@@ -66,13 +66,14 @@ def compute_model_drift(df: pd.DataFrame) -> float:
     work = df.copy()
     work["_ts_utc"] = pd.to_datetime(work["timestamp"], format="ISO8601", utc=True).dt.floor("h")
     obs_lookup = work.drop_duplicates(subset=["_ts_utc"]).set_index("_ts_utc")
+    ref_now_utc = work["_ts_utc"].max()
 
     pair_ratios = []
     for rec in ledgers[-48:]:
         try:
             pred_ts_utc = pd.to_datetime(rec.get("timestamp")).tz_convert("UTC").floor("h")
             target_ts_utc = pred_ts_utc + pd.Timedelta(hours=24)
-            if target_ts_utc not in obs_lookup.index:
+            if target_ts_utc not in obs_lookup.index or (ref_now_utc - target_ts_utc).total_seconds() > 48 * 3600:
                 continue
             actual_row = obs_lookup.loc[target_ts_utc]
             preds = rec.get("predictions", {})

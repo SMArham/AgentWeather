@@ -123,9 +123,19 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
         prompt = f"Summarize these {len(alerts)} weather hazard alerts and their SHAP drivers for {city} in 2 crisp public-safety sentences: {alerts}"
         try:
             from langchain_groq import ChatGroq
-            llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2, max_tokens=200, timeout=12, max_retries=2)
+            llm = ChatGroq(
+                model="openai/gpt-oss-120b",
+                api_key=groq_key,
+                temperature=0.2,
+                max_tokens=500,
+                reasoning_effort="low",
+                timeout=12,
+                max_retries=2,
+            )
             resp = llm.invoke(prompt)
-            alert_summary = str(resp.content).replace("<", "&lt;").replace(">", "&gt;")
+            alert_summary = str(resp.content).replace("<", "&lt;").replace(">", "&gt;").strip()
+            if not alert_summary:
+                raise ValueError("Empty LLM alert summary")
             log_agent_call("AlertAgent", prompt, alert_summary, time.time() - t0, status="SUCCESS")
         except Exception as e:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)

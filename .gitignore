@@ -69,6 +69,12 @@ Thumbs.db
 *.log
 logs/
 
+# Warm-Start Cloud Bootstrap Snapshot (compressed 2y dataset + tiny champions)
+!bootstrap/
+!bootstrap/*
+!bootstrap/models/
+!bootstrap/models/*.joblib
+
 # Security Audits & Prompt Docs
 AUDIT.md
 Pre-Launch-Security-Audit-*.md
