@@ -21,6 +21,7 @@ from alert_agent import _rule_based_alerts
 from weather_report_agent import run_weather_report_agent
 from drift_agent import run_drift_agent
 from explainability import compute_shap_importance, compute_local_shap_explanation
+from feature_pipeline import validate_imputation_quality
 from eda import (
     get_eda_dataset,
     compute_summary_statistics,
@@ -32,7 +33,7 @@ from utils import (
     TARGET_LAT,
     TARGET_LON,
     get_pkt_now,
-    read_ledger_records,
+    read_merged_ledger_records,
     sanitize_error,
     FORECAST_LEDGER_FILE,
     AGENT_CALL_LOG_FILE,
@@ -57,6 +58,11 @@ def _load_training_report(path: str, mtime: float):
 @st.cache_data(ttl=300, show_spinner=False)
 def _load_shap_bundle(metric: str):
     return compute_shap_importance(metric), compute_local_shap_explanation(metric)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_imputation_validation(df_eda: pd.DataFrame):
+    return validate_imputation_quality(df_eda)
 
 
 def _allow_action(action_key: str, cooldown_sec: int = 15, max_per_session: int = 12) -> tuple[bool, str]:
@@ -194,7 +200,7 @@ with tab_main:
 
 with tab_models:
     st.subheader("🏆 3-Family Model Tournament vs 24h Naive Baseline")
-    st.caption("Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test • Families: Statistical (SARIMAX), Classical ML (RidgeCV / Random Forest), Deep Learning (PyTorch LSTM)")
+    st.caption("One Model Per Metric • Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test • T+24h Exact Timestamp Targets (Imputed Targets Excluded) • Families: Statistical (SARIMAX), Classical ML (RidgeCV / Random Forest), Deep Learning (PyTorch LSTM)")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     if os.path.exists(report_file):
         try:
@@ -256,20 +262,31 @@ with tab_xai:
 
         st.markdown("**5. Diurnal Hourly Averages (New York)**")
         st.line_chart(compute_diurnal_profiles(df_eda)[["temperature", "humidity", "wind_speed"]])
+
+        st.divider()
+        st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")
+        val_imp = _load_imputation_validation(df_eda)
+        imputed_rows = int(df_eda["is_imputed"].sum()) if "is_imputed" in df_eda.columns else 0
+        q1, q2, q3, q4 = st.columns(4)
+        q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", f"{imputed_rows} imputed (excluded from targets)")
+        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", f"Linear baseline: {val_imp['short_aqi_linear_rmse']}")
+        q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", f"MAE: {val_imp['medium_aqi_mae']}")
+        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", f"Near-alert (>=125): {val_imp['peak_near_alert_recall_pct']}% | Bias: {val_imp['peak_mean_bias']}")
     except Exception as e:
         st.warning(f"EDA/SHAP display paused: {sanitize_error(e)}")
 
 def _render_ledger_section(
     title: str,
+    log_type: str,
     file_path: str,
     limit: int = 8,
     flatten_predictions: bool = False,
     empty_msg: str = "No records logged yet.",
     alert_prefix: str = "",
 ) -> list:
-    """Renders readable recent audit records as a dataframe with optional raw JSON preview."""
+    """Renders readable recent audit records (merged local + Hopsworks cloud) with raw JSON preview."""
     st.markdown(f"**{title}**")
-    records = read_ledger_records(file_path, limit=limit)
+    records = read_merged_ledger_records(log_type, file_path, limit=limit)
     if not records:
         if alert_prefix:
             st.success(empty_msg)
@@ -366,12 +383,13 @@ with tab_obs:
 
         o1, o2 = st.columns(2)
         with o1:
-            _render_ledger_section("Drift Log (`drift_log.jsonl`)", DRIFT_LOG_FILE, limit=8)
-            _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl`)", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
+            _render_ledger_section("Drift Log (`drift_log.jsonl` + Cloud)", "drift_log", DRIFT_LOG_FILE, limit=8)
+            _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl` + Cloud)", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
         with o2:
-            _render_ledger_section("Agent Call Log (`agent_calls.jsonl`)", AGENT_CALL_LOG_FILE, limit=8)
+            _render_ledger_section("Agent Call Log (`agent_calls.jsonl` + Cloud)", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
             _render_ledger_section(
-                "Failed Agent Calls (`failure_log.jsonl`)",
+                "Failed Agent Calls (`failure_log.jsonl` + Cloud)",
+                "failure_log",
                 FAILURE_LOG_FILE,
                 limit=8,
                 empty_msg="Zero failed agent calls recorded (use Verification Lab above to test fallback).",

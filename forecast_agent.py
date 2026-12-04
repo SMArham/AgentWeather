@@ -10,7 +10,7 @@ import pandas as pd
 import numpy as np
 from datetime import timedelta
 from state import AgentWeatherState
-from utils import log_forecast_ledger, get_pkt_now, CACHE_DIR
+from utils import log_forecast_ledger, get_pkt_now, sync_champions_from_hopsworks, CACHE_DIR
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
@@ -82,15 +82,23 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     df_city = df[df["city"] == city] if "city" in df.columns else df
     latest_row = df_city.iloc[-1]
 
-    if not os.path.exists(REPORT_FILE):
-        from training_pipeline import run_training_pipeline
-        run_training_pipeline(city)
+    missing_any_model = not os.path.exists(REPORT_FILE) or any(
+        not os.path.exists(os.path.join(MODEL_DIR, f"{m}_champion.joblib")) for m in TARGET_METRICS
+    )
+    if missing_any_model:
+        synced = sync_champions_from_hopsworks(MODEL_DIR, REPORT_FILE, TARGET_METRICS, city)
+        if not synced:
+            from training_pipeline import run_training_pipeline
+            run_training_pipeline(city)
 
     training_meta = joblib.load(REPORT_FILE)
     trained_city = next(iter(training_meta.values()), {}).get("city")
     if trained_city and trained_city != city:
-        from training_pipeline import run_training_pipeline
-        training_meta = run_training_pipeline(city)
+        synced = sync_champions_from_hopsworks(MODEL_DIR, REPORT_FILE, TARGET_METRICS, city)
+        if not synced:
+            from training_pipeline import run_training_pipeline
+            run_training_pipeline(city)
+        training_meta = joblib.load(REPORT_FILE)
     forecasts = {}
 
     for metric in TARGET_METRICS:

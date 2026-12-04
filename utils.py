@@ -76,10 +76,28 @@ FAILURE_LOG_FILE = os.path.join(LOG_DIR, "failure_log.jsonl")
 DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
 
 import threading
+import atexit
 
 _HOPSWORKS_PROJECT_CACHE = None
 _HOPSWORKS_OBS_FG_CACHE = None
-_HOPSWORKS_LOCK = threading.Lock()
+_HOPSWORKS_LOCK = threading.RLock()
+_HOPSWORKS_LOG_LOCK = threading.Lock()
+_PENDING_SYNC_THREADS: List[threading.Thread] = []
+_THREADS_LOCK = threading.Lock()
+_HOPSWORKS_LOG_CACHE: Dict[str, Any] = {"timestamp": 0.0, "records": []}
+
+
+def safe_fg_read(fg, timeout_sec: float = 25.0) -> Optional[pd.DataFrame]:
+    """Reads a Hopsworks Feature Group with a hard timeout to prevent 15-minute Arrow Flight hangs."""
+    import concurrent.futures
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = ex.submit(fg.read)
+    try:
+        return future.result(timeout=timeout_sec)
+    except Exception:
+        return None
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
 
 
 def get_hopsworks_project():
@@ -110,6 +128,17 @@ def get_hopsworks_project():
             return None
 
 
+def flush_hopsworks_logs(timeout: float = 10.0) -> None:
+    """Waits briefly for background Hopsworks log sync threads before CLI process exit."""
+    with _THREADS_LOCK:
+        threads = [t for t in _PENDING_SYNC_THREADS if t.is_alive()]
+    for t in threads:
+        t.join(timeout=timeout)
+
+
+atexit.register(flush_hopsworks_logs)
+
+
 def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
     """Asynchronously stores observability logs in unified Hopsworks Feature Group without blocking UI."""
     if not get_secret("HOPSWORKS_API_KEY"):
@@ -138,10 +167,15 @@ def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
                     "payload": json.dumps(record),
                 }
                 _HOPSWORKS_OBS_FG_CACHE.insert(pd.DataFrame([row]), write_options={"wait_for_job": False})
+                _HOPSWORKS_LOG_CACHE["timestamp"] = 0.0
         except Exception:
             pass
 
-    threading.Thread(target=_worker, daemon=True).start()
+    t = threading.Thread(target=_worker, daemon=False)
+    with _THREADS_LOCK:
+        _PENDING_SYNC_THREADS[:] = [th for th in _PENDING_SYNC_THREADS if th.is_alive()]
+        _PENDING_SYNC_THREADS.append(t)
+    t.start()
 
 TARGET_CITY = "New York"
 TARGET_LAT = 40.7128
@@ -175,53 +209,118 @@ def fetch_open_meteo_live(city: str = TARGET_CITY) -> Optional[Dict[str, Any]]:
             "precipitation": float(data_w.get("precipitation", 0.0)),
             "uv_index": float(data_w.get("uv_index", 0.0)),
             "aqi": float(data_a.get("us_aqi", 45.0)),
-            "timestamp": datetime.now(timezone.utc).isoformat()
+            "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
         }
     except Exception:
         return None
 
 def fetch_open_meteo_history(city: str = "New York", days: int = 730) -> Optional[pd.DataFrame]:
     """
-    Fetches real historical hourly Weather + AQI + UV data from Open-Meteo Archive APIs (keyless).
+    Fetches real historical hourly Weather + AQI + UV data from Open-Meteo Archive APIs (keyless)
+    using reliable <=180-day chunks, bridged seamlessly up to the current UTC hour via
+    Open-Meteo recent forecast/observation API.
     Default: 730 days (2 years = ~17,520 hourly records).
     """
     from datetime import timedelta
     latitude, longitude = CITY_COORDS.get(city, CITY_COORDS["New York"])
-    end_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-    start_date = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    end_dt = datetime.now(timezone.utc).date() - timedelta(days=1)
+    start_dt = datetime.now(timezone.utc).date() - timedelta(days=days)
     try:
         import urllib.request
-        w_url = (
-            f"https://archive-api.open-meteo.com/v1/archive?latitude={latitude}&longitude={longitude}"
-            f"&start_date={start_date}&end_date={end_date}"
-            f"&hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m&timezone=UTC"
-        )
-        a_url = (
-            f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={latitude}&longitude={longitude}"
-            f"&start_date={start_date}&end_date={end_date}"
-            f"&hourly=us_aqi,uv_index&timezone=UTC"
-        )
-        with urllib.request.urlopen(urllib.request.Request(w_url, headers={"User-Agent": "AgentWeather/1.0"}), timeout=25) as r1:
-            w_hourly = json.loads(r1.read().decode())["hourly"]
-        with urllib.request.urlopen(urllib.request.Request(a_url, headers={"User-Agent": "AgentWeather/1.0"}), timeout=25) as r2:
-            a_hourly = json.loads(r2.read().decode())["hourly"]
+        import time as _time
 
-        df_w = pd.DataFrame({
-            "timestamp": w_hourly["time"],
-            "temperature": w_hourly["temperature_2m"],
-            "humidity": w_hourly["relative_humidity_2m"],
-            "precipitation": w_hourly["precipitation"],
-            "wind_speed": [round(float(x) / 3.6, 2) if x is not None else np.nan for x in w_hourly["wind_speed_10m"]],
-            "wind_deg": w_hourly["wind_direction_10m"],
-        })
-        df_a = pd.DataFrame({
-            "timestamp": a_hourly["time"],
-            "aqi": a_hourly["us_aqi"],
-            "uv_index": a_hourly["uv_index"],
-        })
-        df = pd.merge(df_w, df_a, on="timestamp", how="inner")
+        def _fetch_json_with_retry(url: str, retries: int = 2, timeout: int = 30) -> dict:
+            last_err = None
+            for attempt in range(retries):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "AgentWeather/1.0"})
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        return json.loads(resp.read().decode())
+                except Exception as exc:
+                    last_err = exc
+                    if attempt + 1 < retries:
+                        _time.sleep(1.5)
+            raise last_err
+
+        chunk_frames = []
+        chunk_start = start_dt
+        while chunk_start <= end_dt:
+            chunk_end = min(end_dt, chunk_start + timedelta(days=179))
+            s_str = chunk_start.strftime("%Y-%m-%d")
+            e_str = chunk_end.strftime("%Y-%m-%d")
+            w_url = (
+                f"https://archive-api.open-meteo.com/v1/archive?latitude={latitude}&longitude={longitude}"
+                f"&start_date={s_str}&end_date={e_str}"
+                f"&hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m&timezone=UTC"
+            )
+            a_url = (
+                f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={latitude}&longitude={longitude}"
+                f"&start_date={s_str}&end_date={e_str}"
+                f"&hourly=us_aqi,uv_index&timezone=UTC"
+            )
+            w_hourly = _fetch_json_with_retry(w_url)["hourly"]
+            a_hourly = _fetch_json_with_retry(a_url)["hourly"]
+
+            df_w = pd.DataFrame({
+                "timestamp": w_hourly["time"],
+                "temperature": w_hourly["temperature_2m"],
+                "humidity": w_hourly["relative_humidity_2m"],
+                "precipitation": w_hourly["precipitation"],
+                "wind_speed": [round(float(x) / 3.6, 2) if x is not None else np.nan for x in w_hourly["wind_speed_10m"]],
+                "wind_deg": w_hourly["wind_direction_10m"],
+            })
+            df_a = pd.DataFrame({
+                "timestamp": a_hourly["time"],
+                "aqi": a_hourly["us_aqi"],
+                "uv_index": a_hourly["uv_index"],
+            })
+            chunk_frames.append(pd.merge(df_w, df_a, on="timestamp", how="outer"))
+            chunk_start = chunk_end + timedelta(days=1)
+
+        df = pd.concat(chunk_frames, ignore_index=True).drop_duplicates(subset=["timestamp"])
+
+        # Bridge any recent 1-48h archive reanalysis lag up to the current UTC hour
+        try:
+            now_hour_str = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:00")
+            rw_url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}"
+                f"&past_days=3&forecast_days=1"
+                f"&hourly=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m,uv_index&timezone=UTC"
+            )
+            ra_url = (
+                f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={latitude}&longitude={longitude}"
+                f"&past_days=3&forecast_days=1&hourly=us_aqi,uv_index&timezone=UTC"
+            )
+            with urllib.request.urlopen(urllib.request.Request(rw_url, headers={"User-Agent": "AgentWeather/1.0"}), timeout=12) as r3:
+                rw_h = json.loads(r3.read().decode())["hourly"]
+            with urllib.request.urlopen(urllib.request.Request(ra_url, headers={"User-Agent": "AgentWeather/1.0"}), timeout=12) as r4:
+                ra_h = json.loads(r4.read().decode())["hourly"]
+            df_rw = pd.DataFrame({
+                "timestamp": rw_h["time"],
+                "temperature": rw_h["temperature_2m"],
+                "humidity": rw_h["relative_humidity_2m"],
+                "precipitation": rw_h["precipitation"],
+                "wind_speed": [round(float(x) / 3.6, 2) if x is not None else np.nan for x in rw_h["wind_speed_10m"]],
+                "wind_deg": rw_h["wind_direction_10m"],
+                "uv_index": rw_h["uv_index"],
+            })
+            df_ra = pd.DataFrame({
+                "timestamp": ra_h["time"],
+                "aqi": ra_h["us_aqi"],
+                "uv_index_aq": ra_h["uv_index"],
+            })
+            df_recent = pd.merge(df_rw, df_ra, on="timestamp", how="outer")
+            df_recent["uv_index"] = df_recent["uv_index"].combine_first(df_recent["uv_index_aq"])
+            df_recent = df_recent.drop(columns=["uv_index_aq"])
+            df_recent = df_recent[df_recent["timestamp"] <= now_hour_str]
+            df = df.set_index("timestamp").combine_first(df_recent.set_index("timestamp")).reset_index()
+        except Exception:
+            pass
+
+        df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.floor("h")
+        df = df[df["timestamp"] <= datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)]
         df["city"] = city
-        return df
+        return df.sort_values("timestamp").reset_index(drop=True)
     except Exception as e:
         print(f"[Open-Meteo History Error] {e}")
         return None
@@ -246,7 +345,8 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
                     "wind_deg": float(d["wind"].get("deg", 230.0)),
                     "precipitation": float(d.get("rain", {}).get("1h", 0.0)),
                     "uv_index": float(live_uv),
-                    "timestamp": datetime.now(timezone.utc).isoformat()
+                    "open_meteo_aqi": float(om_live["aqi"]) if om_live and "aqi" in om_live else None,
+                    "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
                 }
         except Exception:
             pass
@@ -256,7 +356,7 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
     if live_open_meteo:
         return live_open_meteo
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     hour = now.hour
     temp = 27.0 + 6.0 * math.sin((hour - 9) * math.pi / 12) + random.uniform(-0.8, 0.8)
     hum = max(35.0, min(90.0, 70.0 - (temp - 24.0) * 2.5 + random.uniform(-2, 2)))
@@ -290,12 +390,20 @@ def fetch_raw_aqicn(city: str = "New York", api_token: Optional[str] = None) -> 
                     return {
                         "source": "AQICN_Live",
                         "aqi": float(payload["data"].get("aqi", 130)),
-                        "timestamp": datetime.now(timezone.utc).isoformat()
+                        "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
                     }
         except Exception:
             pass
 
-    now = datetime.now(timezone.utc)
+    om_live = fetch_open_meteo_live(city)
+    if om_live and "aqi" in om_live:
+        return {
+            "source": "Open-Meteo_Live",
+            "aqi": float(om_live["aqi"]),
+            "timestamp": om_live["timestamp"],
+        }
+
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     hour = now.hour
     base_aqi = 125.0 + 25.0 * math.sin((hour - 8) * math.pi / 8) + random.gauss(0, 10)
     return {
@@ -351,7 +459,7 @@ def log_drift_event(metric: str, drift_type: str, score: float, threshold: float
     sync_log_to_hopsworks("drift_log", record)
 
 def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]:
-    """Reads latest JSONL records for the dashboard."""
+    """Reads latest JSONL records from local audit log."""
     if not os.path.exists(file_path):
         return []
     records = []
@@ -363,3 +471,102 @@ def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]
                 except Exception:
                     continue
     return records[-limit:]
+
+
+def read_hopsworks_logs(log_type: str, limit: int = 20, ttl_sec: int = 90) -> List[Dict[str, Any]]:
+    """Reads recent observability logs from Hopsworks agent_observability_logs with short caching."""
+    import time
+    if not get_secret("HOPSWORKS_API_KEY"):
+        return []
+    now = time.time()
+    with _HOPSWORKS_LOG_LOCK:
+        if now - _HOPSWORKS_LOG_CACHE["timestamp"] > ttl_sec:
+            try:
+                project = get_hopsworks_project()
+                if project:
+                    fs = project.get_feature_store()
+                    fg = fs.get_feature_group(name="agent_observability_logs", version=1)
+                    df_logs = safe_fg_read(fg, timeout_sec=12.0)
+                    parsed = []
+                    if df_logs is not None and not df_logs.empty:
+                        for _, r in df_logs.iterrows():
+                            try:
+                                payload = json.loads(r["payload"]) if isinstance(r["payload"], str) else {}
+                                payload["_log_type"] = str(r.get("log_type", ""))
+                                parsed.append(payload)
+                            except Exception:
+                                continue
+                    _HOPSWORKS_LOG_CACHE["records"] = parsed
+                    _HOPSWORKS_LOG_CACHE["timestamp"] = now
+            except Exception:
+                _HOPSWORKS_LOG_CACHE["timestamp"] = now  # avoid repeated slow failures
+        cached = [dict(r) for r in _HOPSWORKS_LOG_CACHE["records"] if r.get("_log_type") == log_type]
+    for item in cached:
+        item.pop("_log_type", None)
+    cached.sort(key=lambda x: str(x.get("timestamp", "")))
+    return cached[-limit:]
+
+
+def read_merged_ledger_records(log_type: str, file_path: str, limit: int = 10, include_cloud: bool = True) -> List[Dict[str, Any]]:
+    """Merges local JSONL logs and cloud Hopsworks logs cleanly, deduplicated by timestamp."""
+    local_recs = read_ledger_records(file_path, limit=limit * 2)
+    cloud_recs = read_hopsworks_logs(log_type, limit=limit * 2) if include_cloud else []
+    merged: Dict[str, Dict[str, Any]] = {}
+    for rec in cloud_recs + local_recs:
+        key = f"{rec.get('timestamp', '')}|{rec.get('agent', rec.get('metric', rec.get('city', '')))}"
+        merged[key] = rec
+    ordered = sorted(merged.values(), key=lambda r: str(r.get("timestamp", "")))
+    return ordered[-limit:]
+
+
+def _download_latest_hw_joblib(mr, model_name: str, dest_path: str) -> bool:
+    """Downloads the latest version of a Hopsworks Model Registry artifact to dest_path."""
+    import shutil
+    models = mr.get_models(model_name)
+    if not models:
+        return False
+    latest = max(models, key=lambda m: getattr(m, "version", 0))
+    dl_dir = latest.download()
+    for root, _, files in os.walk(dl_dir):
+        for fname in files:
+            if fname.endswith(".joblib"):
+                os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                shutil.copy2(os.path.join(root, fname), dest_path)
+                return True
+    return False
+
+
+def sync_champions_from_hopsworks(
+    model_dir: str, report_file: str, target_metrics: List[str], city: str, timeout_sec: float = 45.0
+) -> bool:
+    """Downloads registered champion models and training_report.joblib from Hopsworks within a hard timeout."""
+    import concurrent.futures
+
+    def _run_sync() -> bool:
+        project = get_hopsworks_project()
+        if not project:
+            return False
+        import joblib
+        mr = project.get_model_registry()
+        if not os.path.exists(report_file):
+            if not _download_latest_hw_joblib(mr, "agentweather_training_report", report_file):
+                return False
+        meta = joblib.load(report_file)
+        trained_city = next(iter(meta.values()), {}).get("city")
+        if trained_city and trained_city != city:
+            return False
+        for metric in target_metrics:
+            dest = os.path.join(model_dir, f"{metric}_champion.joblib")
+            if not os.path.exists(dest):
+                if not _download_latest_hw_joblib(mr, f"agentweather_{metric}_champion", dest):
+                    return False
+        return True
+
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = ex.submit(_run_sync)
+    try:
+        return bool(future.result(timeout=timeout_sec))
+    except Exception:
+        return False
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)

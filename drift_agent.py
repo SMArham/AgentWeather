@@ -11,7 +11,7 @@ from scipy.stats import ks_2samp
 from state import AgentWeatherState
 from utils import (
     log_drift_event,
-    read_ledger_records,
+    read_merged_ledger_records,
     DRIFT_LOG_FILE,
     FORECAST_LEDGER_FILE,
     CACHE_DIR,
@@ -46,18 +46,46 @@ def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
 
 
 def compute_model_drift(df: pd.DataFrame) -> float:
-    """Compares recent forecast error (when ledgers exist) against validation RMSE."""
+    """Compares ~24h-old forecasts from the Forecast Ledger against current actual observations vs validation RMSE."""
     if not os.path.exists(REPORT_FILE):
         return 0.04
     report = joblib.load(REPORT_FILE)
-    ledgers = read_ledger_records(FORECAST_LEDGER_FILE, limit=10)
+    ledgers = read_merged_ledger_records("forecast_ledger", FORECAST_LEDGER_FILE, limit=80)
     if not ledgers or "temperature" not in report:
         return 0.04
-    val_rmse = max(0.5, report["temperature"]["champion_scores"]["rmse"])
-    latest_pred_temp = ledgers[-1].get("predictions", {}).get("temperature", df["temperature"].iloc[-1])
-    actual_temp = float(df["temperature"].iloc[-1])
-    ratio = abs(latest_pred_temp - actual_temp) / (val_rmse * 4.0)
-    return round(min(2.0, float(ratio)), 4)
+
+    now_pkt = get_pkt_now()
+    matched_entry = None
+    best_diff_hours = float("inf")
+    for rec in ledgers:
+        try:
+            rec_ts = pd.to_datetime(rec.get("timestamp"))
+            if rec_ts.tzinfo is None:
+                rec_ts = rec_ts.tz_localize(now_pkt.tzinfo)
+            age_hours = (now_pkt - rec_ts.tz_convert(now_pkt.tzinfo)).total_seconds() / 3600.0
+            if 18.0 <= age_hours <= 30.0:
+                diff = abs(age_hours - 24.0)
+                if diff < best_diff_hours:
+                    best_diff_hours = diff
+                    matched_entry = rec
+        except Exception:
+            continue
+
+    if matched_entry is None:
+        return 0.04
+
+    preds = matched_entry.get("predictions", {})
+    ratios = []
+    for metric in ["temperature", "humidity", "aqi", "wind_speed"]:
+        if metric in preds and metric in df.columns and metric in report:
+            val_rmse = max(0.5, float(report[metric]["champion_scores"]["rmse"]))
+            actual_val = float(df[metric].iloc[-1])
+            pred_val = float(preds[metric])
+            ratios.append(abs(pred_val - actual_val) / (val_rmse * 4.0))
+
+    if not ratios:
+        return 0.04
+    return round(min(2.0, float(sum(ratios) / len(ratios))), 4)
 
 
 def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
@@ -87,7 +115,7 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     # 12-hour cooldown guard to prevent duplicate retraining loops (bypassed during manual UI verification test)
     cooldown_active = False
     if not state.get("simulate_drift_spike"):
-        recent_drifts = read_ledger_records(DRIFT_LOG_FILE, limit=5)
+        recent_drifts = read_merged_ledger_records("drift_log", DRIFT_LOG_FILE, limit=5)
         now_pkt = get_pkt_now()
         for ev in reversed(recent_drifts):
             if "Triggered Automated Retraining" in ev.get("action", ""):

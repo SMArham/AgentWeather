@@ -11,7 +11,7 @@ from forecast_agent import run_forecast_agent
 from alert_agent import run_alert_agent
 from weather_report_agent import run_weather_report_agent
 from drift_agent import run_drift_agent
-from utils import read_ledger_records, FORECAST_LEDGER_FILE, DRIFT_LOG_FILE
+from utils import read_ledger_records, read_merged_ledger_records, flush_hopsworks_logs, FORECAST_LEDGER_FILE, DRIFT_LOG_FILE
 
 
 def build_agentweather_graph():
@@ -36,7 +36,7 @@ def run_agentweather_graph(city: str = "New York", retrain_on_drift: bool = Fals
     Executes the compiled LangGraph multi-agent pipeline, loading prior ledger state
     and optionally dispatching retraining if drift crosses threshold outside cooldown.
     """
-    prior_ledgers = read_ledger_records(FORECAST_LEDGER_FILE, limit=1)
+    prior_ledgers = read_merged_ledger_records("forecast_ledger", FORECAST_LEDGER_FILE, limit=1)
     prior_features = prior_ledgers[-1].get("predictions", {}) if prior_ledgers else {}
 
     app_graph = build_agentweather_graph()
@@ -56,5 +56,6 @@ def run_agentweather_graph(city: str = "New York", retrain_on_drift: bool = Fals
 if __name__ == "__main__":
     retrain_flag = "--retrain-on-drift" in sys.argv
     out = run_agentweather_graph("New York", retrain_on_drift=retrain_flag)
+    flush_hopsworks_logs(timeout=10.0)
     print("\n" + out.get("weather_report", ""))
     print(f"\n[Graph Complete] Drift Detected: {out.get('drift_detected')} | Alerts: {len(out.get('alerts', []))}")

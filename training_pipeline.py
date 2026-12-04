@@ -18,7 +18,10 @@ from sklearn.linear_model import RidgeCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from models_zoo import SarimaxForecaster, PyTorchLSTMRegressor
-from utils import CACHE_DIR, get_hopsworks_project, get_pkt_now
+from utils import CACHE_DIR, get_hopsworks_project, get_pkt_now, safe_fg_read
+
+HOPSWORKS_FG_NAME = "agent_weather_features"
+HOPSWORKS_FG_VERSION = 5
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 os.makedirs(MODEL_DIR, exist_ok=True)
@@ -50,15 +53,15 @@ def run_training_pipeline(city: str = "New York"):
     if project:
         try:
             fs = project.get_feature_store()
-            fg = fs.get_feature_group(name="agent_weather_features", version=3)
-            df_hw = fg.read()
-            if df_hw is not None and len(df_hw) >= 8760:
+            fg = fs.get_feature_group(name=HOPSWORKS_FG_NAME, version=HOPSWORKS_FG_VERSION)
+            df_hw = safe_fg_read(fg, timeout_sec=25.0)
+            if df_hw is not None and len(df_hw) >= 17000:
                 df = df_hw
-                print(f"Loaded {len(df)} full-year training rows directly from Hopsworks Feature Store.")
+                print(f"Loaded {len(df)} full 2-year training rows directly from Hopsworks Feature Store (v{HOPSWORKS_FG_VERSION}).")
             elif df_hw is not None:
-                print(f"Hopsworks has {len(df_hw)} live streaming rows (< 8760 full-year threshold); pairing with 2-year archive backfill.")
+                print(f"Hopsworks v{HOPSWORKS_FG_VERSION} has {len(df_hw)} rows (< 17000 full 2-year threshold); building clean 2-year dataset.")
         except Exception as e:
-            print(f"[Hopsworks Read Note] {e}. Falling back to local Feature Store cache.")
+            print(f"[Hopsworks Read Note v{HOPSWORKS_FG_VERSION}] {e}. Falling back to clean Feature Store cache / Open-Meteo.")
 
     if df is None:
         if not os.path.exists(FEATURE_STORE_CSV):
@@ -66,8 +69,9 @@ def run_training_pipeline(city: str = "New York"):
             run_feature_pipeline(city)
         df = pd.read_csv(FEATURE_STORE_CSV)
 
-    df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
-    df = df.sort_values("timestamp").reset_index(drop=True)
+    df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.floor("h")
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
+    df_ts = df.set_index("timestamp")
 
     feature_cols = [
         "temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation",
@@ -86,15 +90,28 @@ def run_training_pipeline(city: str = "New York"):
     existing_report = joblib.load(REPORT_FILE) if os.path.exists(REPORT_FILE) else {}
     horizon = 24
     tournament_results = {}
+    any_replaced = False
 
     for metric in TARGET_METRICS:
         if metric not in df.columns:
             continue
 
-        target_series = df[metric].shift(-horizon)
-        valid_mask = target_series.notna()
+        # Exact timestamp-aligned T+24h target lookup (never misaligns across dropped >24h gaps)
+        future_ts = df["timestamp"] + pd.Timedelta(hours=horizon)
+        target_series = pd.Series(df_ts[metric].reindex(future_ts).to_numpy(), index=df.index)
 
-        # Newest 24 hours have no target yet -> excluded from training/validation/test
+        # Never train/evaluate on imputed target values
+        imp_col = f"{metric}_is_imputed" if f"{metric}_is_imputed" in df.columns else ("is_imputed" if "is_imputed" in df.columns else None)
+        if imp_col is not None:
+            target_imputed = pd.Series(
+                df_ts[imp_col].reindex(future_ts).fillna(0).to_numpy(), index=df.index
+            ).astype(bool)
+        else:
+            target_imputed = pd.Series(False, index=df.index)
+
+        valid_mask = target_series.notna() & (~target_imputed)
+
+        # Newest 24 hours & any imputed target timestamps are excluded from training/validation/test
         X_all = df.loc[valid_mask, features].fillna(0.0)
         y_all = target_series.loc[valid_mask]
 
@@ -176,10 +193,12 @@ def run_training_pipeline(city: str = "New York"):
                 print(f"  [Hopsworks MR Check Note] {e}")
 
         if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < local_prev_rmse:
-            joblib.dump(champ_model, model_save_path)
+            joblib.dump(champ_model, model_save_path, compress=3)
 
         incumbent_rmse = min(local_prev_rmse, hw_prev_rmse) if project else local_prev_rmse
         replaced = prev_city != city or incumbent_rmse == float("inf") or champ_scores["rmse"] < incumbent_rmse
+        if replaced:
+            any_replaced = True
 
         # Upload to Hopsworks Model Registry ONLY when challenger strictly improves validation RMSE
         if project and replaced:
@@ -211,6 +230,7 @@ def run_training_pipeline(city: str = "New York"):
             },
             "improvement_pct": improvement,
             "replaced_registry": replaced,
+            "excluded_imputed_targets": int(target_imputed.sum()),
             "features_used": features,
             "trained_at_pkt": get_pkt_now().isoformat(),
         }
@@ -223,6 +243,20 @@ def run_training_pipeline(city: str = "New York"):
         )
 
     joblib.dump(tournament_results, REPORT_FILE)
+    if project:
+        try:
+            mr = project.get_model_registry()
+            existing_rep = mr.get_models("agentweather_training_report")
+            if any_replaced or not existing_rep:
+                hw_rep = mr.python.create_model(
+                    name="agentweather_training_report",
+                    metrics={"metrics_count": len(tournament_results)},
+                    description=f"AgentWeather 3-family tournament metadata for {city}",
+                )
+                hw_rep.save(REPORT_FILE, keep_original_files=True)
+        except Exception as e:
+            print(f"  [Hopsworks Report Sync Note] {e}")
+
     print("Training pipeline complete! 3-family champions saved to Model Registry.")
     return tournament_results
 

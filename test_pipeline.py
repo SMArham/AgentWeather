@@ -22,7 +22,12 @@ from utils import (
     DRIFT_LOG_FILE,
     CACHE_DIR,
 )
-from feature_pipeline import compute_engineered_features
+from feature_pipeline import (
+    align_and_validate_hourly,
+    apply_tiered_imputation,
+    compute_engineered_features,
+    validate_imputation_quality,
+)
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
@@ -44,20 +49,35 @@ def test_feature_store_crud_and_integrity():
     assert os.path.exists(csv_file), "Feature store cache does not exist!"
     df = pd.read_csv(csv_file)
     assert len(df) >= 17000, f"Expected 2-year historical dataset (>=17000 rows), got {len(df)}!"
+    assert "is_imputed" in df.columns, "Missing `is_imputed` flag column!"
+    ts_parsed = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True)
+    assert (ts_parsed == ts_parsed.dt.floor("h")).all(), "Found non-rounded sub-hourly timestamps!"
+    assert not ts_parsed.duplicated().any(), "Found duplicate hourly timestamps!"
     assert not df[["temperature", "humidity", "aqi", "wind_u", "wind_v", "sin_month", "temperature_lag_24h"]].isnull().values.any(), "Found unexpected NaNs!"
 
-    # Test CRUD Upsert/Deduplicate + Delete non-New-York rows + Null Imputation
+    # Test CRUD Upsert/Average same-hour + Delete non-New-York rows + Out-of-Range & Null Imputation
     sample = df.tail(10).copy()
     row_other = sample.iloc[[-1]].copy()
     row_other["city"] = "OtherCity"
     row_null = sample.iloc[[-1]].copy()
     row_null["temperature"] = float("nan")
-    dirty = pd.concat([sample, row_other, row_null], ignore_index=True)
+    row_subhour = sample.iloc[[-1]].copy()
+    row_subhour["timestamp"] = (pd.to_datetime(row_subhour["timestamp"].iloc[0], utc=True) + pd.Timedelta(minutes=25)).isoformat()
+    row_subhour["temperature"] = float(sample["temperature"].iloc[-1]) + 2.0
+    dirty = pd.concat([sample, row_other, row_null, row_subhour], ignore_index=True)
     cleaned = compute_engineered_features(dirty)
     assert (cleaned["city"] == "New York").all(), "Delete/Purge of non-New York rows failed!"
-    assert len(cleaned) == len(sample), f"Upsert deduplication failed: {len(cleaned)} != {len(sample)}"
+    assert len(cleaned) == len(sample), f"Hourly alignment/averaging failed: {len(cleaned)} != {len(sample)}"
+    assert abs(float(cleaned["temperature"].iloc[-1]) - (float(sample["temperature"].iloc[-1]) + 1.0)) < 1e-4, "Same-hour averaging failed!"
     assert not cleaned["temperature"].isnull().any(), "Null imputation failed!"
-    print(f"  ✓ Feature Store CRUD verified: {len(df)} New York hourly rows, 0 NaNs, Upsert/Purge/Impute passing.")
+
+    # Verify out-of-range detection nullifies invalid sensor values before imputation
+    bad_range = sample.copy()
+    bad_range.loc[bad_range.index[3], "humidity"] = 250.0  # > 100% invalid
+    aligned_bad, stats_bad = align_and_validate_hourly(bad_range)
+    assert stats_bad["out_of_range_nullified"] >= 1, "Out-of-range check did not catch invalid humidity!"
+    assert pd.isna(aligned_bad.loc[3, "humidity"]), "Out-of-range humidity was not nullified prior to imputation!"
+    print(f"  ✓ Feature Store CRUD & Hourly Alignment verified: {len(df)} New York hourly rows, 0 NaNs, 0 duplicates.")
 
 
 def test_champion_models_benchmark():
@@ -114,6 +134,44 @@ def test_logging_ledgers():
     print("  ✓ Forecast, Agent Call, and Drift Ledgers verified in PKT.")
 
 
+def test_tiered_imputation_and_peak_validation():
+    print("[TEST 7/7] Testing Tiered Gap Imputation (1-3h Log-AQI, 4-24h Yesterday, >24h Drop) & Peak Validation...")
+    df = pd.read_csv(os.path.join(CACHE_DIR, "feature_store_cache.csv"))
+    block = df.tail(80).copy().reset_index(drop=True)
+    for c in ["aqi_is_imputed", "temperature_is_imputed", "is_imputed"]:
+        if c in block.columns:
+            block[c] = 0
+
+    # Inject 2h short gap (indices 10-11), 6h medium gap (indices 35-40), and 26h long gap (indices 48-73)
+    block.loc[10:11, "aqi"] = float("nan")
+    block.loc[35:40, "aqi"] = float("nan")
+    block.loc[48:73, "aqi"] = float("nan")
+    imputed, summary = apply_tiered_imputation(block)
+
+    assert summary["short_gaps_imputed"] >= 2, "Short 1-3h gap was not imputed!"
+    assert summary["medium_gaps_imputed"] >= 6, "Medium 4-24h gap was not imputed!"
+    assert summary["long_gap_cells_unfilled"] == 26, f"Expected 26 unfilled >24h cells, got {summary['long_gap_cells_unfilled']}"
+    assert imputed.loc[10:11, "aqi_is_imputed"].eq(1).all(), "is_imputed flag missing for short gap!"
+    assert imputed.loc[35:40, "aqi_is_imputed"].eq(1).all(), "is_imputed flag missing for medium gap!"
+    # Confirm medium gap used same hour yesterday (shift 24)
+    assert abs(float(imputed.loc[36, "aqi"]) - float(block.loc[12, "aqi"])) < 1e-6, "Medium gap did not use same-hour-yesterday!"
+    # Confirm >24h long gap remained NaN and is dropped by compute_engineered_features
+    assert imputed.loc[48:73, "aqi"].isna().all(), ">24h long gap was fabricated instead of left NaN!"
+    dropped_df = compute_engineered_features(block)
+    assert len(dropped_df) < len(block), ">24h long gap rows were not excluded!"
+
+    # Validate imputation quality & high-AQI peak preservation
+    val_metrics = validate_imputation_quality(df)
+    assert val_metrics["short_gap_hours_tested"] > 0 and val_metrics["medium_gap_hours_tested"] > 0
+    assert val_metrics["peak_hours_tested"] > 0, "Expected high-AQI (>=140) peak hours in validation!"
+    assert val_metrics["peak_near_alert_recall_pct"] >= 70.0, f"High-AQI peaks smoothed excessively: {val_metrics}"
+    print(
+        f"  ✓ Tiered Imputation & Peak Validation passed! "
+        f"1-3h Log-AQI RMSE={val_metrics['short_aqi_log_rmse']} (Linear={val_metrics['short_aqi_linear_rmse']}), "
+        f"Peak (>=140) Recall={val_metrics['peak_alert_recall_pct']}% / Near-Alert={val_metrics['peak_near_alert_recall_pct']}%"
+    )
+
+
 if __name__ == "__main__":
     print("=== STARTING AGENTWEATHER FULL SYSTEM VERIFICATION (NEW YORK) ===")
     test_live_data_ingestion()
@@ -122,4 +180,5 @@ if __name__ == "__main__":
     test_langgraph_and_pkt_timezone()
     test_hazard_alerts_and_shap_edge_cases()
     test_logging_ledgers()
-    print("=== ALL 6/6 VERIFICATION SUITES PASSED (100% HEALTHY) ===")
+    test_tiered_imputation_and_peak_validation()
+    print("=== ALL 7/7 VERIFICATION SUITES PASSED (100% HEALTHY) ===")
