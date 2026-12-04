@@ -307,6 +307,14 @@ with tab_xai:
                 wf_labels = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Prediction"]
                 wf_measures = ["absolute"] + ["relative"] * len(wf_steps) + ["total"]
                 wf_values = [wf["base_value"]] + [st_s["contribution"] for st_s in wf_steps] + [wf["prediction"]]
+                cum_val = wf["base_value"]
+                path_vals = [cum_val]
+                for st_s in wf_steps:
+                    cum_val += st_s["contribution"]
+                    path_vals.append(cum_val)
+                path_vals.append(wf["prediction"])
+                y_min, y_max = min(path_vals), max(path_vals)
+                y_pad = max(0.5, (y_max - y_min) * 0.25)
                 fig_wf = go.Figure(go.Waterfall(
                     orientation="v",
                     measure=wf_measures,
@@ -321,8 +329,9 @@ with tab_xai:
                 fig_wf.update_layout(
                     title=f"SHAP Waterfall ({shap_m.upper()}): E[f(x)]={wf['base_value']:.2f} ➔ f(x)={wf['prediction']:.2f}",
                     xaxis_tickangle=-25,
+                    yaxis=dict(range=[y_min - y_pad, y_max + y_pad]),
                     showlegend=False,
-                    margin=dict(t=45, b=70),
+                    margin=dict(t=50, b=90),
                 )
                 st.plotly_chart(fig_wf, width="stretch")
 

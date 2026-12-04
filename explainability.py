@@ -31,6 +31,16 @@ class _LSTMShapWrapper(nn.Module):
         return self.net(x).unsqueeze(-1)
 
 
+def _sample_with_latest(df: pd.DataFrame, features: list, sample_size: int) -> pd.DataFrame:
+    """Selects evenly strided rows across the full history with the exact latest observation last."""
+    work = df[features].fillna(0.0)
+    if len(work) <= sample_size or sample_size <= 1:
+        return work.tail(sample_size)
+    idx = np.linspace(0, len(work) - 2, sample_size - 1, dtype=int)
+    idx = np.append(np.unique(idx), len(work) - 1)
+    return work.iloc[idx]
+
+
 def _get_shap_values(metric: str, sample_size: int = 80):
     hydrate_cache_from_bootstrap(include_models=True)
     if not (os.path.exists(REPORT_FILE) and os.path.exists(FEATURE_STORE_CSV)):
@@ -47,7 +57,7 @@ def _get_shap_values(metric: str, sample_size: int = 80):
     try:
         # 1. Tree-based champion (e.g. RandomForest)
         if hasattr(model, "estimators_"):
-            X_sample = df[features].fillna(0.0).tail(sample_size)
+            X_sample = _sample_with_latest(df, features, sample_size)
             explainer = shap.TreeExplainer(model)
             shap_vals = np.asarray(explainer.shap_values(X_sample), dtype=float)
             pred_val = float(model.predict(X_sample.iloc[[-1]])[0])
@@ -57,7 +67,7 @@ def _get_shap_values(metric: str, sample_size: int = 80):
 
         # 2. Linear Pipeline (StandardScaler + RidgeCV) -> exact closed-form LinearExplainer
         if hasattr(model, "named_steps"):
-            X_sample = df[features].fillna(0.0).tail(sample_size)
+            X_sample = _sample_with_latest(df, features, sample_size)
             X_bg = df[features].fillna(0.0).sample(min(100, len(df)), random_state=42)
             preproc = model[:-1]
             linear_est = model[-1]
@@ -98,7 +108,7 @@ def _get_shap_values(metric: str, sample_size: int = 80):
 
         # 4. Exact linear attribution for SarimaxForecaster (PCA + StandardScaler + exogenous coefs)
         if hasattr(model, "pca_") and hasattr(model, "coef_") and hasattr(model, "scaler_"):
-            X_sample = df[features].fillna(0.0).tail(sample_size)
+            X_sample = _sample_with_latest(df, features, sample_size)
             X_bg = df[features].fillna(0.0).sample(min(100, len(df)), random_state=42)
             scale = np.where(model.scaler_.scale_ > 1e-9, model.scaler_.scale_, 1.0)
             w_eff = (model.pca_.components_.T @ np.asarray(model.coef_, dtype=float)) / scale

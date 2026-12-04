@@ -152,7 +152,13 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             from training_pipeline import run_training_pipeline
             run_training_pipeline(city)
     else:
-        trigger_background_mr_sync(MODEL_DIR, REPORT_FILE, TARGET_METRICS, city)
+        try:
+            trained_raw = next(iter(joblib.load(REPORT_FILE).values()), {}).get("trained_at_pkt")
+            trained_ts = pd.to_datetime(trained_raw) if trained_raw else None
+            if trained_ts is None or (get_pkt_now() - trained_ts.tz_convert(get_pkt_now().tzinfo)).total_seconds() > 12 * 3600:
+                trigger_background_mr_sync(MODEL_DIR, REPORT_FILE, TARGET_METRICS, city)
+        except Exception:
+            pass
 
     training_meta = joblib.load(REPORT_FILE)
     trained_city = next(iter(training_meta.values()), {}).get("city")

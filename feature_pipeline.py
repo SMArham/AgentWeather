@@ -458,6 +458,8 @@ def run_feature_pipeline(
     else:
         live_aqi = a_raw.get("aqi", 45.0)
 
+    is_real_weather = "Simulated" not in str(w_raw.get("source", ""))
+    is_real_aqi = "Simulated" not in str(a_raw.get("source", "")) or (w_raw.get("open_meteo_aqi") is not None)
     current_hour_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     current_record = {
         "timestamp": current_hour_utc.isoformat(),
@@ -492,7 +494,8 @@ def run_feature_pipeline(
                 df_bridge = fetch_open_meteo_history(city, days=bridge_days)
                 if df_bridge is not None and not df_bridge.empty:
                     frames.append(df_bridge)
-            frames.append(pd.DataFrame([current_record]))
+            if is_real_weather and is_real_aqi:
+                frames.append(pd.DataFrame([current_record]))
             df_all = pd.concat(frames, ignore_index=True)
 
     if need_backfill:
@@ -515,7 +518,7 @@ def run_feature_pipeline(
         if df_hist is None or df_hist.empty:
             print("Open-Meteo archive unavailable; falling back to simulated backfill.")
             df_hist = generate_historical_backfill(city, days=14)
-        df_all = pd.concat([df_hist, pd.DataFrame([current_record])], ignore_index=True)
+        df_all = pd.concat([df_hist, pd.DataFrame([current_record])], ignore_index=True) if (is_real_weather and is_real_aqi) else df_hist
 
     df_aligned, val_stats = align_and_validate_hourly(df_all, target_city=city)
     df_features = compute_engineered_features(df_aligned, target_city=city, prealigned=True)
