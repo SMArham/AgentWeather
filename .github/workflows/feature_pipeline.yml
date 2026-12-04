@@ -55,4 +55,4 @@ jobs:
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           LANGSMITH_TRACING: "true"
           LANGSMITH_PROJECT: "weather-agent"
-        run: python graph.py --retrain-on-drift
+        run: python graph.py --retrain-on-drift --hourly-schedule

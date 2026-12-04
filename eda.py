@@ -1,12 +1,16 @@
 """
 Exploratory Data Analysis (EDA) Module for AgentWeather (New York).
-Computes descriptive statistics, correlation matrices, and diurnal profiles.
+Computes descriptive statistics, correlation matrices, NY-local diurnal profiles,
+12-month seasonal trends, and lag autocorrelation (ACF) across all 6 forecasted metrics.
 """
 import os
+from zoneinfo import ZoneInfo
 import pandas as pd
 from utils import CACHE_DIR, TARGET_CITY
 
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
+NY_TZ = ZoneInfo("America/New_York")
+ALL_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
 
 
 def get_eda_dataset() -> pd.DataFrame:
@@ -21,8 +25,7 @@ def get_eda_dataset() -> pd.DataFrame:
 
 def compute_summary_statistics(df: pd.DataFrame) -> pd.DataFrame:
     """Computes descriptive statistics across all 6 forecasted metrics."""
-    metrics = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
-    cols = [c for c in metrics if c in df.columns]
+    cols = [c for c in ALL_METRICS if c in df.columns]
     desc = df[cols].describe().T[["mean", "std", "min", "50%", "max"]]
     desc.columns = ["Mean", "Std Dev", "Min", "Median", "Max"]
     return desc.round(2)
@@ -30,13 +33,34 @@ def compute_summary_statistics(df: pd.DataFrame) -> pd.DataFrame:
 
 def compute_correlation_matrix(df: pd.DataFrame) -> pd.DataFrame:
     """Computes physical correlation matrix across weather and AQI metrics."""
-    cols = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
-    available = [c for c in cols if c in df.columns]
+    available = [c for c in ALL_METRICS if c in df.columns]
     return df[available].corr().round(3)
 
 
 def compute_diurnal_profiles(df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregates hourly averages across the 24-hour diurnal cycle."""
-    if "hour" not in df.columns:
-        df["hour"] = df["timestamp"].dt.hour
-    return df.groupby("hour")[["temperature", "humidity", "aqi", "wind_speed", "uv_index"]].mean().round(2)
+    """Aggregates hourly averages in New York local time across all 6 metrics."""
+    work = df.copy()
+    work["ny_hour"] = work["timestamp"].dt.tz_convert(NY_TZ).dt.hour
+    available = [c for c in ALL_METRICS if c in work.columns]
+    return work.groupby("ny_hour")[available].mean().round(2)
+
+
+def compute_monthly_seasonality(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregates monthly averages across the 2-year dataset for seasonal comparison."""
+    work = df.copy()
+    work["month"] = work["timestamp"].dt.tz_convert(NY_TZ).dt.month
+    available = [c for c in ALL_METRICS if c in work.columns]
+    return work.groupby("month")[available].mean().round(2)
+
+
+def compute_autocorrelation_profile(df: pd.DataFrame, lags=(1, 3, 6, 12, 24, 48)) -> pd.DataFrame:
+    """Computes temporal autocorrelation at key forecast lags across all 6 metrics."""
+    available = [c for c in ALL_METRICS if c in df.columns]
+    rows = []
+    for lag in lags:
+        row = {"Lag": f"{lag}h"}
+        for col in available:
+            corr = df[col].autocorr(lag=lag)
+            row[col] = round(float(corr), 3) if pd.notna(corr) else 0.0
+        rows.append(row)
+    return pd.DataFrame(rows)

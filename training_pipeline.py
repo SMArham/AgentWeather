@@ -29,6 +29,7 @@ FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
 
 TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
+MIN_IMPROVEMENT_FACTOR = 0.995  # Require >=0.5% RMSE gain over cloud incumbent to protect 100-model MR quota
 
 
 def evaluate_metrics(y_true, y_pred):
@@ -164,8 +165,8 @@ def run_training_pipeline(city: str = "New York"):
         m_rf.fit(X_train, y_train)
         rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val))
 
-        # Family 3: Deep Learning (PyTorch LSTM) - sees all seasons of X_train
-        m_lstm = PyTorchLSTMRegressor(hidden_dim=48, epochs=55, lr=0.01, max_train_points=20000)
+        # Family 3: Deep Learning (True 6h Sequence PyTorch LSTM with Early Stopping) - sees all seasons of X_train
+        m_lstm = PyTorchLSTMRegressor(hidden_dim=40, epochs=28, lr=0.004, seq_len=6, batch_size=1024, dropout=0.25, max_train_points=20000)
         m_lstm.fit(X_train, y_train)
         lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val))
 
@@ -184,11 +185,22 @@ def run_training_pipeline(city: str = "New York"):
         )
 
         # Model Registry Replacement Guard (checks BOTH local cache AND cloud Hopsworks Model Registry):
-        # Important on stateless CI/CD runners: fetch incumbent score directly from Hopsworks so identical models are never re-uploaded daily.
+        # Keeps cache/models/<metric>_champion.joblib and training_report.joblib 100% in sync!
         model_save_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
         prev_meta = existing_report.get(metric, {})
         prev_city = prev_meta.get("city", city)
         local_prev_rmse = prev_meta.get("champion_scores", {}).get("rmse", float("inf"))
+
+        # Verify local cached champion is deserializable & compatible with current model classes
+        if os.path.exists(model_save_path) and prev_city == city and local_prev_rmse < float("inf"):
+            try:
+                incumbent_model = joblib.load(model_save_path)
+                incumbent_feats = prev_meta.get("features_used", features)
+                _ = incumbent_model.predict(X_val.iloc[: min(8, len(X_val))][incumbent_feats])
+            except Exception:
+                local_prev_rmse = float("inf")
+        elif not os.path.exists(model_save_path):
+            local_prev_rmse = float("inf")
 
         hw_prev_rmse = float("inf")
         project = get_hopsworks_project()
@@ -204,35 +216,50 @@ def run_training_pipeline(city: str = "New York"):
             except Exception as e:
                 print(f"  [Hopsworks MR Check Note] {e}")
 
-        if not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < local_prev_rmse:
+        use_new_local = not os.path.exists(model_save_path) or prev_city != city or champ_scores["rmse"] < local_prev_rmse
+        if use_new_local:
             joblib.dump(champ_model, model_save_path, compress=3)
+            active_model = champ_model
+            active_name = champ_name
+            active_scores = champ_scores
+            active_test_scores = evaluate_metrics(y_test, champ_model.predict(X_test))
+            active_improvement = improvement
+            active_features = features
+        else:
+            active_model = joblib.load(model_save_path)
+            active_name = prev_meta.get("champion_model", champ_name)
+            active_scores = prev_meta.get("champion_scores", champ_scores)
+            active_features = prev_meta.get("features_used", features)
+            active_test_scores = evaluate_metrics(y_test, active_model.predict(X_test[active_features]))
+            active_improvement = prev_meta.get("improvement_pct", improvement)
 
         incumbent_rmse = min(local_prev_rmse, hw_prev_rmse) if project else local_prev_rmse
-        replaced = prev_city != city or incumbent_rmse == float("inf") or champ_scores["rmse"] < incumbent_rmse
+        if prev_city != city or incumbent_rmse == float("inf"):
+            replaced = True
+        else:
+            replaced = active_scores["rmse"] < (incumbent_rmse * MIN_IMPROVEMENT_FACTOR)
         if replaced:
             any_replaced = True
 
-        # Upload to Hopsworks Model Registry ONLY when challenger strictly improves validation RMSE
+        # Upload to Hopsworks Model Registry ONLY when challenger improves validation RMSE by >= 0.5%
         if project and replaced:
             try:
                 mr = project.get_model_registry()
                 hw_model = mr.python.create_model(
                     name=f"agentweather_{metric}_champion",
-                    metrics=champ_scores,
-                    description=f"Champion {champ_name} for {metric} (24h forecast)",
+                    metrics=active_scores,
+                    description=f"Champion {active_name} for {metric} (24h forecast)",
                 )
                 hw_model.save(model_save_path, keep_original_files=True)
             except Exception as e:
                 print(f"  [Hopsworks MR Note] {e}")
 
-        test_scores = evaluate_metrics(y_test, champ_model.predict(X_test))
-
         tournament_results[metric] = {
             "city": city,
-            "champion_model": champ_name,
-            "champion_scores": champ_scores,
+            "champion_model": active_name,
+            "champion_scores": active_scores,
             "naive_baseline_scores": naive_scores,
-            "test_scores": test_scores,
+            "test_scores": active_test_scores,
             "naive_test_scores": naive_test_scores,
             "all_families": {
                 "Statistical (SARIMAX)": sarimax_scores,
@@ -240,10 +267,10 @@ def run_training_pipeline(city: str = "New York"):
                 "Classical (RandomForest)": rf_scores,
                 "Deep Learning (PyTorch LSTM)": lstm_scores,
             },
-            "improvement_pct": improvement,
+            "improvement_pct": active_improvement,
             "replaced_registry": replaced,
             "excluded_imputed_targets": int(target_imputed.sum()),
-            "features_used": features,
+            "features_used": active_features,
             "trained_at_pkt": get_pkt_now().isoformat(),
         }
 
@@ -251,7 +278,7 @@ def run_training_pipeline(city: str = "New York"):
             f"[{metric.upper()}] Naive Val: {naive_scores['rmse']} | "
             f"SARIMAX: {sarimax_scores['rmse']} | Ridge: {ridge_scores['rmse']} | "
             f"RF: {rf_scores['rmse']} | LSTM: {lstm_scores['rmse']} "
-            f"==> Champion: {champ_name} (+{improvement}%) | Out-of-Sample Test RMSE: {test_scores['rmse']} (Naive: {naive_test_scores['rmse']})"
+            f"==> Champion: {active_name} (+{active_improvement}%) | Out-of-Sample Test RMSE: {active_test_scores['rmse']} (Naive: {naive_test_scores['rmse']})"
         )
 
     joblib.dump(tournament_results, REPORT_FILE)

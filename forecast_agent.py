@@ -1,7 +1,7 @@
 """
-Forecast Agent: Loads latest features and champion models,
-generates 24-hour ahead forecasts (including rain probability)
-and an hourly 24-hour trajectory curve anchored to the target city.
+Forecast Agent: Loads latest features and champion models (local or Hopsworks MR),
+generates 24-hour ahead forecasts (with validation RMSE uncertainty bounds)
+and an hourly 24-hour trajectory curve using New York local solar physics (displayed in PKT).
 """
 import os
 import math
@@ -9,6 +9,7 @@ import joblib
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from state import AgentWeatherState
 from utils import log_forecast_ledger, get_pkt_now, sync_champions_from_hopsworks, CACHE_DIR
 
@@ -17,15 +18,22 @@ FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
 
 TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
+NY_TZ = ZoneInfo("America/New_York")
 
 
-def generate_24h_trajectory(latest_row: pd.Series, scalar_forecasts: dict) -> pd.DataFrame:
+def generate_24h_trajectory(
+    latest_row: pd.Series, scalar_forecasts: dict, uncertainty: dict | None = None
+) -> pd.DataFrame:
     """
-    Constructs an hourly 24-hour trajectory curve (in PKT) smoothly anchored
-    between the latest observed state (t=0) and the 24h model forecast (t=+24h),
-    modulated by diurnal solar and urban AQI cycles.
+    Constructs an hourly 24-hour trajectory curve (displayed in PKT) smoothly anchored
+    between t=0 and the 24h champion forecast (t=+24h), with diurnal solar/temperature/AQI
+    cycles computed strictly in New York local time (America/New_York) plus +/- RMSE bands.
     """
-    now = get_pkt_now()
+    now_pkt = get_pkt_now()
+    uncertainty = uncertainty or {}
+    temp_rmse = float(uncertainty.get("temperature", 3.2))
+    aqi_rmse = float(uncertainty.get("aqi", 17.5))
+    uv_peak = max(0.5, float(scalar_forecasts.get("uv_index", 2.0)) * 1.35)
     trajectory = []
 
     t0 = {
@@ -38,23 +46,59 @@ def generate_24h_trajectory(latest_row: pd.Series, scalar_forecasts: dict) -> pd
 
     for h in range(1, 25):
         w = h / 24.0
-        target_time = now + timedelta(hours=h)
-        target_hour = target_time.hour
+        target_pkt = now_pkt + timedelta(hours=h)
+        target_ny = target_pkt.astimezone(NY_TZ)
+        ny_hour = target_ny.hour + target_ny.minute / 60.0
 
-        diurnal_temp = 2.5 * math.sin((target_hour - 8.5) * math.pi / 12)
-        hour_temp = round((1 - w) * t0["temperature"] + w * scalar_forecasts.get("temperature", t0["temperature"]) + diurnal_temp * math.sin(math.pi * w), 1)
-        hour_hum = round(np.clip((1 - w) * t0["humidity"] + w * scalar_forecasts.get("humidity", t0["humidity"]) - diurnal_temp * 1.5 * math.sin(math.pi * w), 15.0, 98.0), 0)
-        hour_aqi = round(np.clip((1 - w) * t0["aqi"] + w * scalar_forecasts.get("aqi", t0["aqi"]) + 8.0 * math.sin((target_hour - 8) * math.pi / 12), 10.0, 450.0), 0)
-        hour_uv = round(max(0.0, 6.5 * math.sin((target_hour - 6) * math.pi / 12)) if 6 <= target_hour <= 18 else 0.0, 1)
+        diurnal_temp = 2.5 * math.sin((ny_hour - 8.5) * math.pi / 12.0)
+        hour_temp = round(
+            (1 - w) * t0["temperature"]
+            + w * scalar_forecasts.get("temperature", t0["temperature"])
+            + diurnal_temp * math.sin(math.pi * w),
+            1,
+        )
+        hour_hum = round(
+            np.clip(
+                (1 - w) * t0["humidity"]
+                + w * scalar_forecasts.get("humidity", t0["humidity"])
+                - diurnal_temp * 1.5 * math.sin(math.pi * w),
+                15.0,
+                98.0,
+            ),
+            0,
+        )
+        hour_aqi = round(
+            np.clip(
+                (1 - w) * t0["aqi"]
+                + w * scalar_forecasts.get("aqi", t0["aqi"])
+                + 8.0 * math.sin((ny_hour - 8.0) * math.pi / 12.0),
+                10.0,
+                450.0,
+            ),
+            0,
+        )
+        hour_uv = round(
+            max(0.0, uv_peak * math.sin((ny_hour - 6.0) * math.pi / 12.0)) if 6.0 <= ny_hour <= 18.0 else 0.0,
+            1,
+        )
         hour_wind = round(max(0.5, (1 - w) * t0["wind_speed"] + w * scalar_forecasts.get("wind_speed", t0["wind_speed"])), 1)
         hour_precip = round(max(0.0, (1 - w) * t0["precipitation"] + w * scalar_forecasts.get("precipitation", 0.0)), 2)
 
+        horizon_scale = math.sqrt(w)
+        temp_band = round(temp_rmse * horizon_scale, 2)
+        aqi_band = round(aqi_rmse * horizon_scale, 1)
+
         trajectory.append({
-            "timestamp": target_time.strftime("%Y-%m-%d %H:00 PKT"),
+            "timestamp": target_pkt.strftime("%Y-%m-%d %H:00 PKT"),
+            "ny_local_time": target_ny.strftime("%H:00 EST/EDT"),
             "hour_offset": f"+{h}h",
             "temperature": hour_temp,
+            "temp_upper": round(hour_temp + temp_band, 1),
+            "temp_lower": round(hour_temp - temp_band, 1),
             "humidity": hour_hum,
             "aqi": hour_aqi,
+            "aqi_upper": round(min(500.0, hour_aqi + aqi_band), 0),
+            "aqi_lower": round(max(0.0, hour_aqi - aqi_band), 0),
             "uv_index": hour_uv,
             "wind_speed": hour_wind,
             "wind_deg": int(scalar_forecasts.get("wind_deg", 240)),
@@ -108,17 +152,20 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             from training_pipeline import run_training_pipeline
             run_training_pipeline(city)
         training_meta = joblib.load(REPORT_FILE)
-    forecasts = {}
 
+    forecasts = {}
+    uncertainty = {}
     for metric in TARGET_METRICS:
         model_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
         fallback_val = float(latest_row.get(metric, 20.0)) if pd.notna(latest_row.get(metric)) else 20.0
         if os.path.exists(model_path) and metric in training_meta:
+            uncertainty[metric] = float(training_meta[metric]["champion_scores"]["rmse"])
             try:
                 model = joblib.load(model_path)
                 feature_cols = training_meta[metric]["features_used"]
-                X_input = df_city.iloc[[-1]][feature_cols].fillna(0.0)
-                pred = float(model.predict(X_input)[0])
+                seq_window = max(16, int(getattr(model, "seq_len", 12)))
+                X_input = df_city.iloc[-seq_window:][feature_cols].fillna(0.0)
+                pred = float(model.predict(X_input)[-1])
                 if not np.isfinite(pred):
                     pred = fallback_val
             except Exception:
@@ -144,10 +191,11 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     hum_val = forecasts.get("humidity", 55.0)
     forecasts["rain_probability"] = min(98.0, max(5.0, round((precip_val * 35.0) + max(0.0, hum_val - 65.0) * 0.8, 0)))
 
-    df_trajectory = generate_24h_trajectory(latest_row, forecasts)
+    df_trajectory = generate_24h_trajectory(latest_row, forecasts, uncertainty=uncertainty)
     log_forecast_ledger(city, forecasts)
 
     state["forecast"] = forecasts
+    state["forecast_uncertainty"] = uncertainty
     state["forecast_trajectory"] = df_trajectory.to_dict(orient="records")
     state["timestamp"] = get_pkt_now().isoformat()
     logs = state.get("agent_logs", [])

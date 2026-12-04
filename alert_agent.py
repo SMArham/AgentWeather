@@ -1,16 +1,25 @@
 """
 Alert Agent: Evaluates fixed environmental hazard rules across ALL SIX metrics
 (AQI, Temperature, Precipitation, Humidity, UV Index, Wind Speed)
-for General Public, Sensitive Groups, and Outdoor Workers.
-Supports optional Groq LLM advisory enrichment with deterministic fallback.
+for General Public, Sensitive Groups, and Outdoor Workers, grounded with SHAP drivers.
+Surfaces Groq LLM public-safety synthesis in AgentWeatherState with deterministic fallback.
 """
-import os
 import time
 from state import AgentWeatherState
+from explainability import get_top_shap_drivers
 from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
 
+_METRIC_KEY_MAP = {
+    "AQI": "aqi",
+    "Temperature": "temperature",
+    "Precipitation": "precipitation",
+    "Humidity": "humidity",
+    "UV Index": "uv_index",
+    "Wind Speed": "wind_speed",
+}
 
-def _rule_based_alerts(forecast: dict) -> list:
+
+def _rule_based_alerts(forecast: dict, attach_shap: bool = False) -> list:
     alerts = []
 
     # 1. Air Quality Index (AQI)
@@ -85,6 +94,17 @@ def _rule_based_alerts(forecast: dict) -> list:
             "recommendation": "Secure loose scaffolding/materials and avoid elevated work."
         })
 
+    if attach_shap and alerts:
+        driver_cache = {}
+        for alert in alerts:
+            m_key = _METRIC_KEY_MAP.get(alert["metric"])
+            if m_key:
+                if m_key not in driver_cache:
+                    driver_cache[m_key] = get_top_shap_drivers(m_key, top_k=2)
+                drivers = driver_cache[m_key]
+                if drivers:
+                    alert["drivers"] = ", ".join(f"{d['feature']} ({d['contribution']:+.2f})" for d in drivers)
+
     return alerts
 
 
@@ -94,23 +114,29 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
     print(f"[{get_pkt_now().strftime('%H:%M:%S PKT')}] [Alert Agent] Evaluating 6-metric hazard rules for {city}...")
 
     t0 = time.time()
-    alerts = _rule_based_alerts(forecast)
+    alerts = _rule_based_alerts(forecast, attach_shap=True)
+    alert_summary = ""
 
-    # Optional Groq LLM enrichment with strict fallback & failure logging
+    # Optional Groq LLM enrichment surfaced directly in state with strict fallback & failure logging
     groq_key = get_secret("GROQ_API_KEY")
-    if alerts and groq_key:
-        prompt = f"Summarize these {len(alerts)} weather hazard alerts for {city} concisely for public safety: {alerts}"
+    if alerts and groq_key and not state.get("skip_llm"):
+        prompt = f"Summarize these {len(alerts)} weather hazard alerts and their SHAP drivers for {city} in 2 crisp public-safety sentences: {alerts}"
         try:
             from langchain_groq import ChatGroq
             llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2, max_tokens=200, timeout=12, max_retries=2)
             resp = llm.invoke(prompt)
-            log_agent_call("AlertAgent", prompt, str(resp.content), time.time() - t0, status="SUCCESS")
+            alert_summary = str(resp.content).replace("<", "&lt;").replace(">", "&gt;")
+            log_agent_call("AlertAgent", prompt, alert_summary, time.time() - t0, status="SUCCESS")
         except Exception as e:
+            alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
             log_agent_call("AlertAgent", prompt, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=sanitize_error(e))
     else:
+        if alerts:
+            alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
         log_agent_call("AlertAgent", f"Rule evaluation for {city}", f"Triggered {len(alerts)} alerts (Deterministic Rule Engine)", time.time() - t0, status="SUCCESS")
 
     state["alerts"] = alerts
+    state["alert_summary"] = alert_summary
     logs = state.get("agent_logs", [])
     logs.append({
         "agent": "AlertAgent",

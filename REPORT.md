@@ -8,7 +8,7 @@
 ---
 
 ## 1. Data Sources, Alignment & Collection Strategy
-- **Historical Backfill (2 Years / 17,533 Hourly Rows):** Sourced from the keyless **Open-Meteo Historical Weather & Air Quality Archive** fetched reliably in **180-day chunks**, seamlessly bridged up to the current UTC hour via the Open-Meteo recent forecast/observation API (`past_days=3`).
+- **Historical Backfill (2 Years / 17,536 Hourly Rows):** Sourced from the keyless **Open-Meteo Historical Weather & Air Quality Archive** fetched reliably in **180-day chunks**, bridged up to the current UTC hour via the Open-Meteo recent forecast/observation API (`past_days=3`).
 - **Live Hourly Ingestion & Source-Priority Fusion:** Combines **OpenWeather Live**, **AQICN Live**, and **Open-Meteo Live** into one aligned hourly schema (`AQICN_Live ➔ Open-Meteo_Live ➔ Fallback` for AQI; `OpenWeather_Live + Open-Meteo_Live UV ➔ Open-Meteo_Live ➔ Fallback` for weather), preventing synthetic simulated AQI overrides whenever `Open-Meteo_Live` is reachable.
 - **Hourly UTC Alignment & Pre-Storage Validation (`feature_pipeline.py`):**
   1. Converts all timestamps to **UTC** and floors to exact 1-hour boundaries (`floor("h")`).
@@ -20,7 +20,7 @@
 
 ## 2. Tiered Imputation, Target Exclusion & Validation
 - **Tiered Gap-Filling Strategy (`apply_tiered_imputation`):**
-  1. **Short Gaps (`1–3 hours`):** Linear interpolation (`limit_area="inside"`), using **log-scale interpolation (`log1p` / `expm1`) for AQI** to better handle skewed pollutant dynamics and **circular `sin`/`cos` interpolation for wind direction**.
+  1. **Short Gaps (`1–3 hours`):** Linear interpolation (`limit_area="inside"`), using **log-scale interpolation (`log1p` / `expm1`) for AQI** and **circular `sin`/`cos` interpolation for wind direction**.
   2. **Medium Gaps (`4–24 hours`):** Strictly causal **same hour yesterday (`shift(24)`)**.
   3. **Long Gaps (`> 24 hours`):** Never fabricated; left as `NaN` and excluded prior to training.
 - **Persistent `is_imputed` Tracking & Zero Target Leakage:** Tracks per-metric `{metric}_is_imputed` and row-level `is_imputed` (`0`/`1`) flags across hourly runs. During training (`training_pipeline.py`), `T+24h` targets are aligned by **exact UTC timestamp (`timestamp + 24h`)** and **any imputed target row (`target_is_imputed == 1`) is strictly excluded** ("never train on imputed target values").
@@ -41,34 +41,35 @@ Known clean observations (including `aqi >= 140` alert episodes, max `203.0`) we
 ---
 
 ## 3. Model Choices ("One Model Per Metric"), Split & Benchmarks
-Following the recommended **one model per metric** architecture, each of the 6 target metrics independently trains and evaluates 4 candidate models across 3 model families using a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets, `0` imputed targets included):
-1. **Statistical Time-Series:** `SARIMAX` (`statsmodels`)
+Following the recommended **one model per metric** architecture, each of the 6 target metrics independently evaluates 4 candidate models across 3 model families on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets, `0` imputed targets included):
+1. **Statistical Time-Series:** `SARIMAX` (`statsmodels` with 4-season PCA exogenous space)
 2. **Classical ML:** `RidgeCV` & `RandomForestRegressor` (`scikit-learn`)
-3. **Deep Learning:** `PyTorch LSTM` (`torch.nn.LSTM`)
+3. **Deep Learning:** True 6-hour sliding-sequence `PyTorch LSTM` (`torch.nn.LSTM` with mini-batch AdamW, dropout regularization, and internal 12% chronological early stopping)
 
 ### Benchmarks (Beats 24h Naive Persistence Baseline Across All 6 Metrics)
 | Metric | Champion Model | Val Naive RMSE | Val Champion RMSE | Val MAE | Val R² | Test RMSE (Champ / Naive) | Test R² | Improvement |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Precipitation** | Classical RidgeCV | 1.136 | **0.810** | 0.266 | -0.012 | **0.779** / 1.094 | 0.001 | **+28.7%** |
-| **Wind Speed** | Deep Learning LSTM | 1.516 | **1.170** | 0.914 | 0.166 | **1.332** / 1.588 | 0.088 | **+22.8%** |
-| **Humidity** | Deep Learning LSTM | 19.856 | **16.048** | 12.876 | 0.401 | **12.610** / 15.103 | 0.440 | **+19.2%** |
-| **AQI** | Deep Learning LSTM | 21.751 | **17.618** | 12.818 | 0.441 | **12.676** / 17.359 | 0.408 | **+19.0%** |
-| **UV Index** | Classical Random Forest | 1.159 | **1.015** | 0.495 | 0.818 | **0.608** / 0.685 | 0.826 | **+12.4%** |
-| **Temperature** | Classical RidgeCV | 3.619 | **3.275** | 2.524 | 0.699 | **2.960** / 3.197 | 0.795 | **+9.5%** |
+| **Precipitation** | Classical RidgeCV | 1.138 | **0.813** | 0.267 | -0.012 | **0.776** / 1.092 | 0.001 | **+28.6%** |
+| **Wind Speed** | Classical Random Forest | 1.518 | **1.184** | 0.926 | 0.147 | **1.325** / 1.587 | 0.098 | **+22.0%** |
+| **Humidity** | Classical RidgeCV | 19.855 | **16.134** | 13.125 | 0.395 | **12.793** / 15.100 | 0.423 | **+18.7%** |
+| **UV Index** | Deep Learning LSTM (6h Seq) | 1.157 | **0.970** | 0.508 | 0.833 | **0.615** / 0.686 | 0.822 | **+16.2%** |
+| **AQI** | Classical RidgeCV | 21.747 | **18.569** | 13.139 | 0.378 | **12.273** / 17.360 | 0.448 | **+14.6%** |
+| **Temperature** | Classical RidgeCV | 3.619 | **3.276** | 2.526 | 0.698 | **2.964** / 3.200 | 0.794 | **+9.5%** |
 
-*Hardest Metric Note:* Precipitation (`0.0 mm` for ~90% of hours with abrupt convective spikes) exhibits near-zero variance explained (`R² ≈ 0`) 24 hours ahead, yet Ridge regularization cuts RMSE by **+28.7%** over 24h persistence (`0.810` vs `1.136`, and `0.779` vs `1.094` out-of-sample). Temperature and UV Index follow persistent diurnal solar cycles (`R² = 0.795` and `0.826` out-of-sample).
+*Hardest Metric Note:* Precipitation (`0.0 mm` for ~90% of hours with abrupt convective spikes) exhibits near-zero variance explained (`R² ≈ 0`) 24 hours ahead, yet Ridge regularization cuts RMSE by **+28.6%** over 24h persistence (`0.813` vs `1.138`, and `0.776` vs `1.092` out-of-sample). Temperature and UV Index follow persistent diurnal solar cycles (`R² = 0.794` and `0.822` out-of-sample).
 
 ---
 
 ## 4. Issues Encountered & Engineering Fixes
-1. **Hopsworks Arrow Flight Timeouts, Lock Reentrancy & Batch Materialization:** Resolved 15-minute Arrow Flight hangs by wrapping `fg.read()` in `safe_fg_read()` with hard timeouts, converted `_HOPSWORKS_LOCK` to `threading.RLock()` + separate `_HOPSWORKS_LOG_LOCK` to prevent nested lock deadlock, chunked initial `v5` Feature Store backfill into `4,000–4,600` row HUDI inserts with `wait_for_job=True`, and added Model Registry cold-start sync (`agentweather_training_report`) so Streamlit Cloud and hourly CI runners load registered champions without retraining every hour.
-2. **Open-Meteo Archive Timeouts & Sub-Hourly Duplicate Alignment:** Large single-call 730-day archive queries occasionally hit read timeouts; splitting into **180-day chunks** with retry + 3-day recent forecast bridging eliminated timeouts and sub-hourly duplicate drift that previously shifted positional `shift(-24)` targets.
-3. **Stateless CI/CD Logging & Model Drift Alignment:** Replaced fire-and-forget daemon log threads with `flush_hopsworks_logs()` at CLI exit (`graph.py`), merged local JSONL and Hopsworks `agent_observability_logs` in `app.py` and `drift_agent.py` (enabling persistent 12h retrain cooldowns across stateless GitHub Actions runs), and fixed `compute_model_drift` to match forecasts from **18–30h prior** against current observed values rather than freshly written `T+24h` forecasts.
-4. **Seasonal Drift, Groq Model Availability & PKT Sync:** Compared live 7-day windows against a rolling 30-day seasonal reference (`KS < 0.65`), updated Groq from deprecated `llama-3.1-8b-instant` (caught via `failure_log.jsonl` `404`) to `openai/gpt-oss-120b` with `max_retries=2` + deterministic fallback, and standardized UI/ledgers on `Asia/Karachi` (`PKT`) with UTC backend alignment.
+1. **Atomic Model-Report Sync, Sequence Overfitting & Hopsworks Quota Guard:** Detected stale `.joblib` champion artifacts falling out of sync with `training_report.joblib` when newer candidates didn't beat the local incumbent; enforced atomic incumbent validation + persistence in `training_pipeline.py` alongside `MIN_IMPROVEMENT_FACTOR = 0.995` (0.5% minimum improvement gate) to protect Hopsworks' 100-model free-tier quota, and added internal chronological early stopping + dropout to the 6-hour sequence PyTorch LSTM.
+2. **10-Hour Solar Phase Inversion & Family-Native SHAP:** Fixed `forecast_agent.py` computing New York's solar UV/diurnal cycles in `PKT` (`UTC+5`) instead of `America/New_York` (`UTC-5`), added `±1×RMSE` horizon uncertainty bands, and upgraded `explainability.py` to exact family-native SHAP (`LinearExplainer` for Ridge, `GradientExplainer` over sequence tensors for PyTorch LSTM, `TreeExplainer` for Random Forest, and exact linear PCA weights for SARIMAX).
+3. **Hopsworks Arrow Flight Timeouts, Lock Reentrancy & Batch Materialization:** Resolved 15-minute Arrow Flight hangs via `safe_fg_read()`, eliminated nested lock deadlock with `threading.RLock()` + `_HOPSWORKS_LOG_LOCK`, materialized `agent_weather_features:v5` in clean `4,000–4,600` row HUDI batches, and chunked Open-Meteo 730-day archive queries into 180-day batches + 3-day live bridges.
+4. **Conditional LangGraph Routing, Rolling Model Drift & Cloud Log Sync:** Added `add_conditional_edges` in `graph.py` (`WeatherReportAgent` runs daily or whenever hazard alerts fire), upgraded `drift_agent.py` to rolling 24h matched-ledger residual drift (`val_rmse` ratio across all 5 continuous metrics) + `TEAM_WEBHOOK_URL` notifications + simulation cooldown isolation, flushed CLI daemon log threads via `flush_hopsworks_logs()`, and upgraded `app.py` to `width="stretch"` (`streamlit>=1.50.0`).
 
 ---
 
-## 5. Agentic Performance, Dashboard & Verification
-- **LangGraph Graph (`graph.py`):** Four agents (`Forecast ➔ Alert ➔ Weather Report ➔ Drift`) share `AgentWeatherState` persisted via Forecast Ledger.
-- **Dashboard Deliverables (`app.py`):** Displays both **24h single-value KPI cards** and **24-hour hourly trajectory curves** (plus CSV export), news-style LLM briefing, 6-metric hazard alerts (`General Public`, `Sensitive Groups`, `Outdoor Workers`), 3-family model tournament benchmarks, EDA + Global/Local SHAP attributions, Data Alignment & Imputation Peak Validation KPIs, and merged Local + Cloud observability logs with live failure/drift simulation controls.
-- **End-to-End Verification (`test_pipeline.py`):** **7/7 verification suites passing** covering live ingestion (`OpenWeather_Live`, `AQICN_Live`), hourly alignment/CRUD/range checks, 3-family tournament superiority over Naive baselines, LangGraph + Groq/fallback + PKT timezone, 6-metric alerts + SHAP, audit ledgers, and tiered imputation + high-AQI peak validation.
+## 5. Agentic Performance, EDA & Verification
+- **LangGraph Graph (`graph.py`):** Four agents (`Forecast ➔ Alert ➔ [Conditional Weather Report] ➔ Drift`) share `AgentWeatherState` persisted via Forecast Ledger.
+- **SHAP-Grounded Alerts & Briefings (`alert_agent.py`, `weather_report_agent.py`):** Deterministic 6-metric rules attach top local SHAP feature drivers (`get_top_shap_drivers`) and surface Groq `openai/gpt-oss-120b` public-safety summaries (`alert_summary`) with deterministic fallback.
+- **Thorough 2-Year EDA & Dashboard (`eda.py`, `app.py`):** Displays 24h KPIs + NY-local hourly trajectory curves with `±1×RMSE` uncertainty bands, 2-year full-history distributions, NY-local 6-metric diurnal & 12-month seasonal trends, temporal ACF lag table (`1h..48h`), Global/Local SHAP charts, Imputation Peak Validation KPIs, and merged Local + Hopsworks observability logs.
+- **CI/CD & End-to-End Verification (`test_pipeline.py`, `.github/workflows/`):** Automated hourly ingestion (`feature_pipeline.yml`), daily training (`training_pipeline.yml`), and push/PR CI verification (`ci_tests.yml`) with **7/7 verification suites passing** and zero `AppTest` exceptions.

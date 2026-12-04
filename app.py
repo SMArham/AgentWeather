@@ -15,6 +15,7 @@ import time
 import joblib
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
@@ -27,6 +28,8 @@ from eda import (
     compute_summary_statistics,
     compute_correlation_matrix,
     compute_diurnal_profiles,
+    compute_monthly_seasonality,
+    compute_autocorrelation_profile,
 )
 from utils import (
     TARGET_CITY,
@@ -175,26 +178,42 @@ with tab_main:
             st.markdown("### 🚨 Agent Activity & Hazard Alerts")
             alerts = state.get("alerts", [])
             if alerts:
+                if state.get("alert_summary"):
+                    st.info(f"**LLM Safety Advisory:** {state['alert_summary']}")
                 for a in alerts:
-                    st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}")
+                    drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
+                    st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
             else:
                 st.success("✅ No environmental hazards triggered across all 6 metrics.")
             st.markdown("**LangGraph Execution Trace:**")
             st.json(state.get("agent_logs", []))
 
         st.divider()
-        st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT)")
+        st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
         if not df_traj.empty:
             c1, c2 = st.columns(2)
             with c1:
-                st.plotly_chart(px.line(df_traj, x="hour_offset", y=["temperature", "humidity"], title="Temperature (°C) & Humidity (%)", markers=True), width="stretch")
+                fig_t = go.Figure()
+                if "temp_upper" in df_traj.columns and "temp_lower" in df_traj.columns:
+                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_upper"], mode="lines", line=dict(width=0), showlegend=False))
+                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(56,189,248,0.18)", name="Temp ±1 RMSE"))
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#38bdf8", width=2.5)))
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#a78bfa", dash="dot")))
+                fig_t.update_layout(title="Temperature (±RMSE Band) & Humidity", yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right"), margin=dict(t=40, b=20))
+                st.plotly_chart(fig_t, width="stretch")
             with c2:
-                st.plotly_chart(px.area(df_traj, x="hour_offset", y="aqi", title="Air Quality Index (US AQI)", color_discrete_sequence=["#f59e0b"]), width="stretch")
+                fig_a = go.Figure()
+                if "aqi_upper" in df_traj.columns and "aqi_lower" in df_traj.columns:
+                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_upper"], mode="lines", line=dict(width=0), showlegend=False))
+                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(245,158,11,0.18)", name="AQI ±1 RMSE"))
+                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#f59e0b", width=2.5)))
+                fig_a.update_layout(title="Air Quality Index (±RMSE Band)", yaxis=dict(title="US AQI"), margin=dict(t=40, b=20))
+                st.plotly_chart(fig_a, width="stretch")
             c3, c4 = st.columns(2)
             with c3:
                 st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), width="stretch")
             with c4:
-                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
+                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index (NY Local Daylight)", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
@@ -218,6 +237,7 @@ with tab_models:
                     "Val R² (Champ / Naive)": f"{c_s['r2']} / {n_s['r2']}",
                     "Test RMSE / R²": f"{t_s.get('rmse', '-')} / {t_s.get('r2', '-')}",
                     "Improvement": f"+{d['improvement_pct']}%",
+                    "Excluded Imputed": d.get("excluded_imputed_targets", 0),
                     "Registry": "✅ Updated" if d.get("replaced_registry") else "🛡️ Retained",
                 })
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
@@ -246,8 +266,8 @@ with tab_xai:
             st.markdown("**2. Feature Correlation Matrix**")
             st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
 
-        dist_m = st.selectbox("3. Inspect Historical Distribution:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
-        st.plotly_chart(px.histogram(df_eda.tail(3000), x=dist_m, nbins=35, title=f"New York Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
+        dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
+        st.plotly_chart(px.histogram(df_eda, x=dist_m, nbins=40, title=f"New York 2-Year Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -260,8 +280,16 @@ with tab_xai:
             if not l_shap.empty:
                 st.plotly_chart(px.bar(l_shap.head(8).iloc[::-1], x="SHAP Contribution", y="Feature", orientation="h", title=f"Latest Prediction Local Push ({shap_m.upper()})", color="SHAP Contribution", color_continuous_scale="RdBu"), width="stretch")
 
-        st.markdown("**5. Diurnal Hourly Averages (New York)**")
-        st.line_chart(compute_diurnal_profiles(df_eda)[["temperature", "humidity", "wind_speed"]])
+        e3, e4 = st.columns(2)
+        with e3:
+            st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics)**")
+            st.line_chart(compute_diurnal_profiles(df_eda))
+        with e4:
+            st.markdown("**5b. 12-Month Seasonal Profiles (New York)**")
+            st.line_chart(compute_monthly_seasonality(df_eda))
+
+        st.markdown("**5c. Temporal Autocorrelation (ACF) Across Forecast Lags**")
+        st.dataframe(compute_autocorrelation_profile(df_eda), width="stretch", hide_index=True)
 
         st.divider()
         st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")
@@ -312,8 +340,10 @@ with tab_obs:
         st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")
         d1, d2, d3 = st.columns(3)
         d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", "Threshold: < 0.65")
-        d2.metric("Model Error Drift", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
+        d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
         d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
+        if state.get("team_drift_alert"):
+            st.error(f"📣 **Team Alert Dispatched:** {state['team_drift_alert']}")
 
         if "sim_feedback" in st.session_state:
             st.info(st.session_state.pop("sim_feedback"))

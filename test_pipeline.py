@@ -100,14 +100,24 @@ def test_langgraph_and_pkt_timezone():
     state = run_agentweather_graph(TARGET_CITY)
     assert state.get("city") == TARGET_CITY, "State city mismatch!"
     assert "forecast" in state and "rain_probability" in state["forecast"], "Forecast / Rain Probability missing!"
+    traj = state.get("forecast_trajectory", [])
+    assert len(traj) == 24 and "temp_upper" in traj[0] and "ny_local_time" in traj[0], "Trajectory uncertainty/NY-local missing!"
+    # Verify NY daytime UV > 0 and NY nighttime UV == 0 (no 10-hour PKT solar phase inversion)
+    ny_day_uvs = [r["uv_index"] for r in traj if 10 <= int(r["ny_local_time"][:2]) <= 14]
+    ny_night_uvs = [r["uv_index"] for r in traj if int(r["ny_local_time"][:2]) in (0, 1, 2, 3, 22, 23)]
+    assert (not ny_day_uvs or max(ny_day_uvs) > 0.0) and all(u == 0.0 for u in ny_night_uvs), f"NY solar cycle inverted: day={ny_day_uvs}, night={ny_night_uvs}"
     assert "PKT" in state.get("weather_report", ""), "Weather report missing PKT label!"
     assert isinstance(state.get("drift_detected"), bool), "Drift detection boolean missing!"
     assert 0.0 <= state.get("data_drift_score", -1.0) <= 1.0, "Invalid KS drift score!"
 
+    # Test conditional routing in hourly-schedule mode when no alerts exist
+    hourly_state = run_agentweather_graph(TARGET_CITY, force_report=False)
+    assert hourly_state.get("weather_report"), "Conditional route failed to provide a weather report!"
+
     # Test deterministic report fallback directly
     fb = _deterministic_report(TARGET_CITY, state["forecast"], [])
     assert "New York 24-Hour Weather" in fb and "PKT" in fb, "Fallback template broken!"
-    print("  ✓ LangGraph 4-agent cycle, Groq/Fallback, Drift check & PKT timezone verified!")
+    print("  ✓ LangGraph conditional routing, NY solar physics, +/-RMSE bands & PKT timezone verified!")
 
 
 def test_hazard_alerts_and_shap_edge_cases():
@@ -116,12 +126,14 @@ def test_hazard_alerts_and_shap_edge_cases():
         "aqi": 220, "temperature": 39.0, "precipitation": 12.0,
         "rain_probability": 85.0, "humidity": 90.0, "uv_index": 9.0, "wind_speed": 15.0,
     }
-    alerts = _rule_based_alerts(extreme_forecast)
+    alerts = _rule_based_alerts(extreme_forecast, attach_shap=True)
     assert len(alerts) >= 6, f"Expected alerts across all 6 metrics, got {len(alerts)}"
-    g_shap = compute_shap_importance("temperature")
-    l_shap = compute_local_shap_explanation("temperature")
-    assert not g_shap.empty and not l_shap.empty, "SHAP explanations empty!"
-    print(f"  ✓ Triggered {len(alerts)} hazard alerts & verified Global/Local SHAP ({len(g_shap)} features).")
+    assert any(a.get("drivers") for a in alerts), "SHAP drivers missing from hazard alerts!"
+    for shap_metric in ("temperature", "aqi", "uv_index"):
+        g_shap = compute_shap_importance(shap_metric)
+        l_shap = compute_local_shap_explanation(shap_metric)
+        assert not g_shap.empty and not l_shap.empty, f"SHAP explanations empty for {shap_metric}!"
+    print(f"  ✓ Triggered {len(alerts)} SHAP-grounded alerts & verified Linear/Gradient/Tree SHAP.")
 
 
 def test_logging_ledgers():
