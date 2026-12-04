@@ -3,11 +3,13 @@ Weather Report Agent: Synthesizes 24h New York forecasts and hazard alerts
 via LangChain ChatPromptTemplate + Pydantic Structured Output + Compliance Critic Guard,
 with deterministic fallback and complete audit logging.
 """
+import importlib
 import time
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 from state import AgentWeatherState
-from utils import log_agent_call, get_pkt_now, get_secret, get_groq_llm, sanitize_error
+import utils as _utils
+from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
 
 
 class WeatherReportSchema(BaseModel):
@@ -137,7 +139,9 @@ def run_weather_report_agent(state: AgentWeatherState) -> dict:
         try:
             if state.get("simulate_llm_failure"):
                 raise RuntimeError("Simulated Groq API Outage (Verification Lab Test)")
-            llm = get_groq_llm(temperature=0.25, max_tokens=900, timeout=15)
+            if not hasattr(_utils, "get_groq_llm"):
+                importlib.reload(_utils)
+            llm = _utils.get_groq_llm(temperature=0.25, max_tokens=900, timeout=15)
             chain = _REPORT_PROMPT | llm.with_structured_output(WeatherReportSchema, method="json_schema")
             structured = chain.invoke({
                 "city": city,

@@ -4,12 +4,14 @@ Alert Agent: Evaluates fixed environmental hazard rules across ALL SIX metrics
 for General Public, Sensitive Groups, and Outdoor Workers, grounded with SHAP drivers.
 Surfaces Groq LLM public-safety synthesis in AgentWeatherState with deterministic fallback.
 """
+import importlib
 import time
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 from state import AgentWeatherState
 from explainability import get_top_shap_drivers
-from utils import log_agent_call, get_pkt_now, get_secret, get_groq_llm, sanitize_error
+import utils as _utils
+from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
 
 
 class AlertSummarySchema(BaseModel):
@@ -137,7 +139,9 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
     if alerts and groq_key and not state.get("skip_llm"):
         prompt_summary = f"AlertSummarySchema synthesis for {len(alerts)} hazards in {city}"
         try:
-            llm = get_groq_llm(temperature=0.2, max_tokens=500, timeout=12)
+            if not hasattr(_utils, "get_groq_llm"):
+                importlib.reload(_utils)
+            llm = _utils.get_groq_llm(temperature=0.2, max_tokens=500, timeout=12)
             chain = _ALERT_PROMPT | llm.with_structured_output(AlertSummarySchema, method="json_schema")
             structured = chain.invoke({"city": city, "count": len(alerts), "alerts": alerts})
             alert_summary = f"{structured.public_safety_summary} Priority Action: {structured.priority_action}".replace("<", "&lt;").replace(">", "&gt;").strip()

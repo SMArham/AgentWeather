@@ -12,13 +12,14 @@ import pandas as pd
 from typing import List, Dict, Any, Optional
 from langchain_core.tools import tool
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
+import importlib
 from explainability import compute_shap_full_bundle
+import utils as _utils
 from utils import (
     CACHE_DIR,
     FORECAST_LEDGER_FILE,
     FAILURE_LOG_FILE,
     TARGET_CITY,
-    get_groq_llm,
     get_pkt_now,
     hydrate_cache_from_bootstrap,
     log_agent_call,
@@ -214,7 +215,9 @@ def ask_agentweather_copilot(
         _CONTEXT_STATE.update(state)
 
     t0 = time.time()
-    llm = None if skip_llm else get_groq_llm(temperature=0.2, max_tokens=700, timeout=15)
+    if not hasattr(_utils, "get_groq_llm"):
+        importlib.reload(_utils)
+    llm = None if skip_llm else _utils.get_groq_llm(temperature=0.2, max_tokens=700, timeout=15)
     if llm is None:
         out = _deterministic_copilot_reply(clean_q)
         out["latency_sec"] = round(time.time() - t0, 3)
