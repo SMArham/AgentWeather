@@ -27,9 +27,41 @@ MODEL_DIR = os.path.join(CACHE_DIR, "models")
 os.makedirs(MODEL_DIR, exist_ok=True)
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
+ANCHOR_FILE = os.path.join(MODEL_DIR, "horizon_anchors.joblib")
 
 TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
+INTERMEDIATE_HORIZONS = (1, 3, 6, 12)
 MIN_IMPROVEMENT_FACTOR = 0.995  # Require >=0.5% RMSE gain over cloud incumbent to protect 100-model MR quota
+
+
+def _train_horizon_anchors(df: pd.DataFrame, df_ts: pd.DataFrame, features: list) -> dict:
+    """Trains causal multi-horizon RidgeCV anchor models (+1h, +3h, +6h, +12h) for ML-driven trajectory curves."""
+    anchors = {}
+    for metric in TARGET_METRICS:
+        if metric not in df.columns:
+            continue
+        anchors[metric] = {}
+        imp_col = f"{metric}_is_imputed" if f"{metric}_is_imputed" in df.columns else ("is_imputed" if "is_imputed" in df.columns else None)
+        for h in INTERMEDIATE_HORIZONS:
+            future_ts = df["timestamp"] + pd.Timedelta(hours=h)
+            target_s = pd.Series(df_ts[metric].reindex(future_ts).to_numpy(), index=df.index)
+            target_imp = (
+                pd.Series(df_ts[imp_col].reindex(future_ts).fillna(0).to_numpy(), index=df.index).astype(bool)
+                if imp_col is not None else pd.Series(False, index=df.index)
+            )
+            mask = target_s.notna() & (~target_imp)
+            X_h = df.loc[mask, features].fillna(0.0)
+            y_h = target_s.loc[mask]
+            if len(X_h) < 50:
+                continue
+            fit_end = int(len(X_h) * 0.85)  # Keep 15% out-of-sample test strictly untouched
+            m_h = make_pipeline(
+                StandardScaler(),
+                RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 2000.0]),
+            )
+            m_h.fit(X_h.iloc[:fit_end], y_h.iloc[:fit_end])
+            anchors[metric][h] = {"model": m_h, "features_used": list(features)}
+    return anchors
 
 
 def evaluate_metrics(y_true, y_pred):
@@ -165,8 +197,8 @@ def run_training_pipeline(city: str = "New York"):
         m_rf.fit(X_train, y_train)
         rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val))
 
-        # Family 3: Deep Learning (True 6h Sequence PyTorch LSTM with Early Stopping) - sees all seasons of X_train
-        m_lstm = PyTorchLSTMRegressor(hidden_dim=40, epochs=28, lr=0.004, seq_len=6, batch_size=1024, dropout=0.25, max_train_points=20000)
+        # Family 3: Deep Learning (True 24h Sliding-Sequence PyTorch LSTM with Early Stopping)
+        m_lstm = PyTorchLSTMRegressor(hidden_dim=40, epochs=28, lr=0.004, seq_len=24, batch_size=1024, dropout=0.25, max_train_points=20000)
         m_lstm.fit(X_train, y_train)
         lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val))
 
@@ -282,6 +314,9 @@ def run_training_pipeline(city: str = "New York"):
         )
 
     joblib.dump(tournament_results, REPORT_FILE)
+    horizon_anchors = _train_horizon_anchors(df, df_ts, features)
+    joblib.dump(horizon_anchors, ANCHOR_FILE, compress=3)
+    print(f"Saved multi-horizon ML trajectory anchors (+1h/+3h/+6h/+12h) across {len(horizon_anchors)} metrics.")
     if project:
         try:
             mr = project.get_model_registry()

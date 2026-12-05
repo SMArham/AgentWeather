@@ -30,6 +30,7 @@ from eda import (
     compute_correlation_matrix,
     compute_diurnal_profiles,
     compute_monthly_seasonality,
+    get_monthly_boxplot_frame,
     compute_autocorrelation_profile,
 )
 from utils import (
@@ -210,6 +211,8 @@ with tab_main:
 
         st.divider()
         st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
+        if state.get("serving_source"):
+            st.caption(f"Trajectory Engine: `{state['serving_source']}`")
         if not df_traj.empty:
             c1, c2 = st.columns(2)
             with c1:
@@ -326,8 +329,24 @@ with tab_xai:
             st.markdown("**2. Feature Correlation Matrix**")
             st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
 
-        dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
-        st.plotly_chart(px.histogram(df_eda, x=dist_m, nbins=40, title=f"New York 2-Year Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
+        dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
+        d_left, d_right = st.columns(2)
+        with d_left:
+            st.plotly_chart(px.histogram(df_eda, x=dist_m, nbins=40, title=f"2-Year Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
+        with d_right:
+            box_df = get_monthly_boxplot_frame(df_eda, dist_m)
+            if not box_df.empty:
+                st.plotly_chart(
+                    px.box(
+                        box_df,
+                        x="Month",
+                        y=dist_m,
+                        category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
+                        title=f"2-Year Monthly Seasonal Boxplot: {dist_m.upper()}",
+                        color_discrete_sequence=["#a78bfa"],
+                    ),
+                    width="stretch",
+                )
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -415,7 +434,16 @@ with tab_xai:
             st.line_chart(compute_monthly_seasonality(df_eda))
 
         st.markdown("**5c. Temporal Autocorrelation (ACF) Across Forecast Lags**")
-        st.dataframe(compute_autocorrelation_profile(df_eda), width="stretch", hide_index=True)
+        acf_df = compute_autocorrelation_profile(df_eda)
+        acf_left, acf_right = st.columns([1.15, 1])
+        with acf_left:
+            acf_melt = acf_df.melt(id_vars="Lag", var_name="Metric", value_name="Autocorrelation")
+            st.plotly_chart(
+                px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", title="Autocorrelation (ACF) at 1h..48h Lags"),
+                width="stretch",
+            )
+        with acf_right:
+            st.dataframe(acf_df, width="stretch", hide_index=True)
 
         st.divider()
         st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")

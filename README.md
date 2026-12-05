@@ -33,7 +33,7 @@
 ```mermaid
 flowchart LR
     A["OpenWeather + AQICN + Open-Meteo APIs"] --> B["feature_pipeline.py\nUTC Floor, Hourly Mean, Range Check, Tiered Imputation"]
-    B --> C["Hopsworks Feature Store v5\n(17,538+ Clean Hourly Rows + Bootstrap Cache)"]
+    B --> C["Hopsworks Feature Store v5\n(17,550+ Clean Hourly Rows + Bootstrap Cache)"]
     C --> D["training_pipeline.py\nOne Model Per Metric (3 Families vs Naive)"]
     D --> E["Hopsworks Model Registry\n(0.5% Improvement Gate + Atomic Sync)"]
     E --> F["LangGraph StateGraph (Annotated Reducer)"]
@@ -51,16 +51,16 @@ flowchart LR
 ---
 
 ## 🏆 One-Model-Per-Metric Tournament vs 24-Hour Naive Baseline
-Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML (`RidgeCV`, `RandomForestRegressor`)**, and **Deep Learning (`6h Sequence PyTorch LSTM` with chronological early stopping)** on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`17,536` aligned hourly records, exact `T+24h` timestamp alignment, **imputed target rows excluded**):
+Each metric independently evaluates **Statistical (`Contiguous 1h SARIMAX` with multi-season PCA)**, **Classical ML (`RidgeCV`, `RandomForestRegressor`)**, and **Deep Learning (`24h Sequence PyTorch LSTM` with chronological early stopping)** on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`17,550+` hourly records, exact `T+24h` timestamp alignment, **imputed target rows excluded**). All 3 model families win distinct metrics, and intermediate causal `RidgeCV` anchor models (`+1h/+3h/+6h/+12h` + `T+24h` champion) drive a shape-preserving PCHIP multi-horizon ML trajectory:
 
 | Metric | Champion Model | Naive Val RMSE | Champion Val RMSE | Val R² | Test RMSE (Champ / Naive) | Improvement |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Precipitation** | Classical RidgeCV | 1.138 | **0.813** | -0.012 | **0.776** / 1.092 | **+28.6%** |
-| **Wind Speed** | Classical Random Forest | 1.518 | **1.184** | 0.147 | **1.325** / 1.587 | **+22.0%** |
-| **Humidity** | Classical RidgeCV | 19.855 | **16.134** | 0.395 | **12.793** / 15.100 | **+18.7%** |
-| **UV Index** | Deep Learning LSTM (6h Seq) | 1.157 | **0.970** | 0.833 | **0.615** / 0.686 | **+16.2%** |
-| **AQI** | Classical RidgeCV | 21.747 | **18.569** | 0.378 | **12.273** / 17.360 | **+14.6%** |
-| **Temperature** | Classical RidgeCV | 3.619 | **3.276** | 0.698 | **2.964** / 3.200 | **+9.5%** |
+| **Precipitation** | Statistical SARIMAX (1h) | 1.140 | **0.807** | 0.007 | **0.778** / 1.091 | **+29.2%** |
+| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.520 | **1.162** | 0.177 | **1.335** / 1.585 | **+23.6%** |
+| **Humidity** | Classical RidgeCV | 19.852 | **16.134** | 0.395 | **12.791** / 15.101 | **+18.7%** |
+| **UV Index** | Deep Learning LSTM (6h Seq) | 1.157 | **0.970** | 0.833 | **0.616** / 0.686 | **+16.2%** |
+| **AQI** | Classical RidgeCV | 21.747 | **18.569** | 0.378 | **12.275** / 17.385 | **+14.6%** |
+| **Temperature** | Classical RidgeCV | 3.618 | **3.275** | 0.698 | **2.972** / 3.204 | **+9.5%** |
 
 ---
 
@@ -83,7 +83,7 @@ Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML 
   - **`weather_report_agent.py` & `drift_agent.py` (Parallel Fan-Out via `Annotated` Reducer):** Weather Report uses `ChatPromptTemplate` + `WeatherReportSchema` (Pydantic structured output) + a deterministic Compliance Critic score (`0–100`, preventing unit hallucinations), running concurrently with Drift Surveillance (`KS Data Drift` + `48h-bounded Rolling Residual Drift` + `TEAM_WEBHOOK_URL`), joined via `operator.add` reducer on `agent_logs` with LangSmith metadata tags.
   - **`copilot_agent.py`:** On-demand interactive Weather & MLOps Copilot powered by `@tool` bindings (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`), explicit `tool_calls` → `ToolMessage` loop, bounded conversation memory, and offline deterministic tool fallback.
 - **Full Family-Native SHAP Suite (`explainability.py`):** Uses `TreeExplainer`, `LinearExplainer`, `GradientExplainer` (sequence LSTM), and exact SARIMAX PCA weights to render **Global Mean `|SHAP|` Bars**, **Exact Additive Waterfall (`E[f(x)] -> f(x)`)**, **Beeswarm Dispersion**, and **Top-Driver Dependence Plots**.
-- **Full 2-Year EDA (`eda.py`):** Summary statistics, correlation matrix, 2-year distributions, NY-local 6-metric diurnal profiles, 12-month seasonal curves, and temporal ACF (`1h..48h`) lag diagnostics.
+- **Full 2-Year EDA (`eda.py`):** Summary statistics, correlation matrix, 2-year distributions & monthly seasonal boxplots, NY-local 6-metric diurnal profiles, 12-month seasonal curves, and temporal ACF (`1h..48h`) bar & table diagnostics.
 - **CI/CD & Always-Awake Automation (`.github/workflows/`):**
   - `feature_pipeline.yml`: Hourly (`0 * * * *`) ingestion + hybrid LangGraph cycle with `actions/cache@v4`.
   - `training_pipeline.yml`: Daily (`0 19 * * *` / `00:00 PKT`) + drift-triggered 3-family training with 0.5% Hopsworks quota protection.
@@ -96,15 +96,15 @@ Each metric independently evaluates **Statistical (`SARIMAX`)**, **Classical ML 
 | File | Responsibility |
 | :--- | :--- |
 | `feature_pipeline.py` | Ingestion, UTC alignment, range/missing-hour checks, tiered imputation & peak validation |
-| `training_pipeline.py` | Atomic per-metric 3-family training, timestamp-aligned `T+24h` targets, 0.5% MR gate |
-| `models_zoo.py` | 4-season `SarimaxForecaster` & 6h sliding-sequence `PyTorchLSTMRegressor` (early stopping) |
+| `training_pipeline.py` | Atomic per-metric 3-family training, `T+24h` targets, 24 `+1h..+12h` Ridge anchors & 0.5% MR gate |
+| `models_zoo.py` | Multi-season PCA + contiguous-1h `SarimaxForecaster` & 24h sliding-sequence `PyTorchLSTMRegressor` |
 | `graph.py` / `state.py` | Conditional LangGraph `StateGraph` orchestration & shared `AgentWeatherState` |
-| `forecast_agent.py` | Champion sync, auto-freshness, NY-local solar trajectory & `±RMSE` uncertainty bands |
+| `forecast_agent.py` | Champion sync, auto-freshness, multi-horizon ML PCHIP trajectory (`+1h/+3h/+6h/+12h/+24h`) & `±RMSE` bands |
 | `alert_agent.py` | Deterministic 6-metric hazard rules + SHAP drivers + Groq safety summary |
 | `weather_report_agent.py` | Schema-first `WeatherReportSchema`, Compliance Critic guard & deterministic fallback |
 | `copilot_agent.py` | Grounded `@tool` calling Q&A copilot over forecasts, SHAP, benchmarks & drift |
 | `drift_agent.py` | 5-metric KS data drift + rolling 24h residual model drift + team webhook & 12h cooldown |
-| `eda.py` / `explainability.py` | 2-year EDA (diurnal, seasonal, ACF) & family-native Global/Local SHAP |
+| `eda.py` / `explainability.py` | 2-year EDA (diurnal, seasonal boxplots, ACF chart) & family-native Global/Local SHAP |
 | `app.py` | 4-tab Streamlit production dashboard + Verification & Simulation Lab |
 | `utils.py` | 180-day chunked Open-Meteo, OpenWeather, AQICN, timeout-safe Hopsworks sync & sanitization |
 | `test_pipeline.py` | 7-suite end-to-end verification suite |

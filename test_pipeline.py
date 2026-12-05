@@ -85,6 +85,10 @@ def test_champion_models_benchmark():
     print("[TEST 3/6] Testing 3-Family Model Tournament vs 24h Naive Baseline...")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     assert os.path.exists(report_file), "Training report file not found!"
+    anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
+    assert os.path.exists(anchor_file), "Multi-horizon anchor bundle not found!"
+    anchors = joblib.load(anchor_file)
+    assert all(len(anchors.get(m, {})) == 4 for m in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation")), "Missing +1h/+3h/+6h/+12h anchors!"
     report = joblib.load(report_file)
     for metric, d in report.items():
         champ_rmse = d["champion_scores"]["rmse"]
@@ -113,6 +117,7 @@ def test_langgraph_and_pkt_timezone():
     assert isinstance(state.get("drift_detected"), bool), "Drift detection boolean missing!"
     assert 0.0 <= state.get("data_drift_score", -1.0) <= 1.0, "Invalid KS drift score!"
     assert state.get("schema_verified") is True and int(state.get("feature_count", 0)) >= 20, "Training-serving schema parity failed!"
+    assert "Multi-Horizon ML" in state.get("serving_source", ""), f"Multi-horizon ML trajectory not active: {state.get('serving_source')}"
     trace_agents = [entry.get("agent") for entry in state.get("agent_logs", [])]
     assert set(trace_agents) == {"ForecastAgent", "AlertAgent", "WeatherReportAgent", "DriftAgent"} and len(trace_agents) == 4, f"Parallel reducer log mismatch: {trace_agents}"
 

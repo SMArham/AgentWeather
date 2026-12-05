@@ -10,6 +10,7 @@ import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from scipy.interpolate import PchipInterpolator
 from state import AgentWeatherState
 from utils import (
     log_forecast_ledger,
@@ -23,21 +24,66 @@ from utils import (
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
+ANCHOR_FILE = os.path.join(MODEL_DIR, "horizon_anchors.joblib")
 
 TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
 NY_TZ = ZoneInfo("America/New_York")
 
 
+def _compute_anchor_predictions(latest_row: pd.Series) -> dict:
+    """Predicts intermediate +1h, +3h, +6h, +12h horizons using trained multi-horizon RidgeCV anchors."""
+    if not os.path.exists(ANCHOR_FILE):
+        return {}
+    try:
+        anchors = joblib.load(ANCHOR_FILE)
+    except Exception:
+        return {}
+    preds = {}
+    for metric, horizon_map in anchors.items():
+        m_preds = {}
+        for h, bundle in horizon_map.items():
+            try:
+                feats = bundle["features_used"]
+                X_one = pd.DataFrame([latest_row]).reindex(columns=feats, fill_value=0.0).fillna(0.0)
+                val = float(bundle["model"].predict(X_one)[0])
+                if np.isfinite(val):
+                    m_preds[int(h)] = val
+            except Exception:
+                continue
+        if m_preds:
+            preds[metric] = m_preds
+    return preds
+
+
+def _pchip_curve_from_anchors(t0_val: float, t24_val: float, m_anchors: dict | None, hours: list[int]) -> list[float]:
+    """Constructs a shape-preserving PCHIP curve through ML horizons [0, +1, +3, +6, +12, +24]."""
+    if not m_anchors:
+        return []
+    pts = [(0, float(t0_val))]
+    for h in sorted(m_anchors.keys()):
+        if 0 < h < 24:
+            pts.append((int(h), float(m_anchors[h])))
+    pts.append((24, float(t24_val)))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    interp = PchipInterpolator(xs, ys)
+    return [float(interp(h)) for h in hours]
+
+
 def generate_24h_trajectory(
-    latest_row: pd.Series, scalar_forecasts: dict, uncertainty: dict | None = None
+    latest_row: pd.Series,
+    scalar_forecasts: dict,
+    uncertainty: dict | None = None,
+    anchor_predictions: dict | None = None,
 ) -> pd.DataFrame:
     """
-    Constructs an hourly 24-hour trajectory curve (displayed in PKT) smoothly anchored
-    between t=0 and the 24h champion forecast (t=+24h), with diurnal solar/temperature/AQI
-    cycles computed strictly in New York local time (America/New_York) plus +/- RMSE bands.
+    Constructs a 24-hour trajectory curve (displayed in PKT, solar physics in America/New_York).
+    When multi-horizon ML anchors (+1h/+3h/+6h/+12h/+24h) are available, applies PCHIP interpolation
+    across real ML horizon forecasts; otherwise falls back to NY-local diurnal anchoring.
     """
     now_pkt = get_pkt_now()
     uncertainty = uncertainty or {}
+    anchor_predictions = anchor_predictions or {}
     temp_rmse = float(uncertainty.get("temperature", 3.2))
     aqi_rmse = float(uncertainty.get("aqi", 17.5))
     uv_peak = max(0.5, float(scalar_forecasts.get("uv_index", 2.0)) * 1.35)
@@ -47,11 +93,18 @@ def generate_24h_trajectory(
         "temperature": float(latest_row.get("temperature", 15.0)),
         "humidity": float(latest_row.get("humidity", 60.0)),
         "aqi": float(latest_row.get("aqi", 50.0)),
+        "uv_index": float(latest_row.get("uv_index", 0.0)),
         "wind_speed": float(latest_row.get("wind_speed", 4.0)),
         "precipitation": float(latest_row.get("precipitation", 0.0)),
     }
 
-    for h in range(1, 25):
+    hours_grid = list(range(1, 25))
+    ml_curves = {}
+    for m in TARGET_METRICS:
+        if m in anchor_predictions and len(anchor_predictions[m]) >= 2:
+            ml_curves[m] = _pchip_curve_from_anchors(t0[m], scalar_forecasts.get(m, t0[m]), anchor_predictions[m], hours_grid)
+
+    for idx_h, h in enumerate(hours_grid):
         w = h / 24.0
         target_pkt = now_pkt + timedelta(hours=h)
         target_ny = target_pkt.astimezone(NY_TZ)
@@ -59,37 +112,31 @@ def generate_24h_trajectory(
 
         diurnal_temp = 2.5 * math.sin((ny_hour - 8.5) * math.pi / 12.0)
         hour_temp = round(
-            (1 - w) * t0["temperature"]
-            + w * scalar_forecasts.get("temperature", t0["temperature"])
-            + diurnal_temp * math.sin(math.pi * w),
+            ml_curves["temperature"][idx_h]
+            if "temperature" in ml_curves
+            else (1 - w) * t0["temperature"] + w * scalar_forecasts.get("temperature", t0["temperature"]) + diurnal_temp * math.sin(math.pi * w),
             1,
         )
-        hour_hum = round(
-            np.clip(
-                (1 - w) * t0["humidity"]
-                + w * scalar_forecasts.get("humidity", t0["humidity"])
-                - diurnal_temp * 1.5 * math.sin(math.pi * w),
-                15.0,
-                98.0,
-            ),
-            0,
-        )
-        hour_aqi = round(
-            np.clip(
-                (1 - w) * t0["aqi"]
-                + w * scalar_forecasts.get("aqi", t0["aqi"])
-                + 8.0 * math.sin((ny_hour - 8.0) * math.pi / 12.0),
-                10.0,
-                450.0,
-            ),
-            0,
-        )
-        hour_uv = round(
-            max(0.0, uv_peak * math.sin((ny_hour - 6.0) * math.pi / 12.0)) if 6.0 <= ny_hour <= 18.0 else 0.0,
-            1,
-        )
-        hour_wind = round(max(0.5, (1 - w) * t0["wind_speed"] + w * scalar_forecasts.get("wind_speed", t0["wind_speed"])), 1)
-        hour_precip = round(max(0.0, (1 - w) * t0["precipitation"] + w * scalar_forecasts.get("precipitation", 0.0)), 2)
+        raw_hum = ml_curves["humidity"][idx_h] if "humidity" in ml_curves else (1 - w) * t0["humidity"] + w * scalar_forecasts.get("humidity", t0["humidity"]) - diurnal_temp * 1.5 * math.sin(math.pi * w)
+        hour_hum = round(float(np.clip(raw_hum, 15.0, 98.0)), 0)
+
+        raw_aqi = ml_curves["aqi"][idx_h] if "aqi" in ml_curves else (1 - w) * t0["aqi"] + w * scalar_forecasts.get("aqi", t0["aqi"]) + 8.0 * math.sin((ny_hour - 8.0) * math.pi / 12.0)
+        hour_aqi = round(float(np.clip(raw_aqi, 10.0, 450.0)), 0)
+
+        if 6.0 <= ny_hour <= 18.0:
+            solar_env = math.sin((ny_hour - 6.0) * math.pi / 12.0)
+            uv_base = ml_curves["uv_index"][idx_h] if "uv_index" in ml_curves else uv_peak * solar_env
+            hour_uv = round(max(0.0, min(14.0, uv_base if "uv_index" in ml_curves else uv_peak * solar_env)), 1)
+            if "uv_index" in ml_curves and solar_env < 0.15:
+                hour_uv = round(max(0.0, min(hour_uv, uv_peak * solar_env)), 1)
+        else:
+            hour_uv = 0.0
+
+        raw_wind = ml_curves["wind_speed"][idx_h] if "wind_speed" in ml_curves else (1 - w) * t0["wind_speed"] + w * scalar_forecasts.get("wind_speed", t0["wind_speed"])
+        hour_wind = round(max(0.5, float(raw_wind)), 1)
+
+        raw_precip = ml_curves["precipitation"][idx_h] if "precipitation" in ml_curves else (1 - w) * t0["precipitation"] + w * scalar_forecasts.get("precipitation", 0.0)
+        hour_precip = round(max(0.0, float(raw_precip)), 2)
 
         horizon_scale = math.sqrt(w)
         temp_band = round(temp_rmse * horizon_scale, 2)
@@ -184,7 +231,7 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
             try:
                 model = joblib.load(model_path)
                 feature_cols = training_meta[metric]["features_used"]
-                seq_window = max(16, int(getattr(model, "seq_len", 12)))
+                seq_window = max(24, int(getattr(model, "seq_len", 24)))
                 X_input = df_city.iloc[-seq_window:][feature_cols].fillna(0.0)
                 pred = float(model.predict(X_input)[-1])
                 if not np.isfinite(pred):
@@ -212,7 +259,11 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     hum_val = forecasts.get("humidity", 55.0)
     forecasts["rain_probability"] = min(98.0, max(5.0, round((precip_val * 35.0) + max(0.0, hum_val - 65.0) * 0.8, 0)))
 
-    df_trajectory = generate_24h_trajectory(latest_row, forecasts, uncertainty=uncertainty)
+    anchor_preds = _compute_anchor_predictions(latest_row)
+    trajectory_mode = "Multi-Horizon ML (+1h/+3h/+6h/+12h/+24h PCHIP)" if anchor_preds else "NY Diurnal Anchor Interpolation"
+    df_trajectory = generate_24h_trajectory(
+        latest_row, forecasts, uncertainty=uncertainty, anchor_predictions=anchor_preds
+    )
     log_forecast_ledger(city, forecasts)
 
     return {
@@ -222,12 +273,13 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         "timestamp": get_pkt_now().isoformat(),
         "schema_verified": schema_verified,
         "feature_count": len(required_features),
-        "serving_source": "Hopsworks Feature Store + Aligned Bootstrap Cache",
+        "serving_source": f"Hopsworks Feature Store + {trajectory_mode}",
         "agent_logs": [{
             "agent": "ForecastAgent",
             "timestamp_pkt": get_pkt_now().isoformat(),
             "city": city,
             "schema_verified": schema_verified,
             "feature_count": len(required_features),
+            "trajectory_mode": trajectory_mode,
         }],
     }

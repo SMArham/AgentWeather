@@ -54,6 +54,19 @@ def compute_monthly_seasonality(df: pd.DataFrame) -> pd.DataFrame:
     return work.groupby("month")[available].mean().round(2)
 
 
+def get_monthly_boxplot_frame(df: pd.DataFrame, metric: str) -> pd.DataFrame:
+    """Prepares chronological month-labelled 2-year frame for seasonal distribution boxplots."""
+    if metric not in df.columns:
+        return pd.DataFrame()
+    month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    work = pd.DataFrame({
+        "month_num": df["timestamp"].dt.tz_convert(NY_TZ).dt.month,
+        metric: df[metric],
+    }).dropna()
+    work["Month"] = work["month_num"].map(lambda m: month_names[m - 1])
+    return work.sort_values("month_num")
+
+
 def compute_autocorrelation_profile(df: pd.DataFrame, lags=(1, 3, 6, 12, 24, 48)) -> pd.DataFrame:
     """Computes temporal autocorrelation at key forecast lags across all 6 metrics."""
     available = [c for c in ALL_METRICS if c in df.columns]

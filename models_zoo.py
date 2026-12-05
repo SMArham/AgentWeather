@@ -1,7 +1,7 @@
 """
 Custom Model Wrappers for AgentWeather 3-Family Tournament:
-1. Statistical Time-Series: SarimaxForecaster (statsmodels SARIMAX across 4-season representation)
-2. Deep Learning: PyTorchLSTMRegressor (Multi-step 6h sliding-sequence torch.nn.LSTM with chronological early stopping)
+1. Statistical Time-Series: SarimaxForecaster (4-season PCA + contiguous 1h SARIMAX dynamics)
+2. Deep Learning: PyTorchLSTMRegressor (Multi-step 24h sliding-sequence torch.nn.LSTM with early stopping)
 """
 import copy
 import warnings
@@ -18,37 +18,40 @@ warnings.filterwarnings("ignore")
 
 
 class SarimaxForecaster(BaseEstimator, RegressorMixin):
-    """Statistical SARIMAX wrapper compatible with scikit-learn predict() interface."""
+    """Statistical SARIMAX wrapper fitting 4-season PCA features with contiguous 1-hour ARMA estimation."""
 
-    def __init__(self, order=(1, 0, 1), max_train_points: int = 900, n_components: int = 12):
+    def __init__(self, order=(1, 0, 1), max_train_points: int = 1500, n_components: int = 12):
         self.order = order
         self.max_train_points = max_train_points
         self.n_components = n_components
         self.mean_val_ = 0.0
         self.coef_ = None
+        self.ar_coef_ = 0.0
         self.intercept_ = 0.0
         self.pca_ = None
 
     def fit(self, X, y):
         X_arr = np.asarray(X, dtype=float)
         y_arr = np.asarray(y, dtype=float)
-        # Sample evenly across training history so all four seasons remain represented without O(T^2) slowdown
-        step = max(1, len(X_arr) // self.max_train_points)
-        X_sub = X_arr[::step]
-        y_sub = y_arr[::step]
-        self.mean_val_ = float(np.mean(y_sub))
-        y_centered = y_sub - self.mean_val_
+        self.mean_val_ = float(np.mean(y_arr))
 
+        # Fit scaler + PCA across the entire multi-season training split
         self.scaler_ = StandardScaler()
-        X_scaled = self.scaler_.fit_transform(X_sub)
-        n_comp = max(1, min(self.n_components, X_scaled.shape[1], len(X_scaled) - 2))
+        X_scaled_all = self.scaler_.fit_transform(X_arr)
+        n_comp = max(1, min(self.n_components, X_scaled_all.shape[1], len(X_scaled_all) - 2))
         self.pca_ = PCA(n_components=n_comp)
-        Z_train = self.pca_.fit_transform(X_scaled)
+        Z_all = self.pca_.fit_transform(X_scaled_all)
+
+        # Fit SARIMAX on a contiguous 1-hour block (preserving true hourly AR(1)/MA(1) lag structure)
+        Z_block = Z_all[-self.max_train_points:]
+        y_block = y_arr[-self.max_train_points:]
+        block_mean = float(np.mean(y_block))
+        y_centered_block = y_block - block_mean
 
         try:
             model = SARIMAX(
-                y_centered,
-                exog=Z_train,
+                y_centered_block,
+                exog=Z_block,
                 order=self.order,
                 trend="n",
                 enforce_stationarity=False,
@@ -59,10 +62,13 @@ class SarimaxForecaster(BaseEstimator, RegressorMixin):
             if not np.all(np.isfinite(coef)) or np.max(np.abs(coef)) > 25.0:
                 raise ValueError("Exogenous SARIMAX coefficients unstable; applying ridge stabilization")
             self.coef_ = coef
-            self.intercept_ = float(np.mean(y_sub - Z_train @ self.coef_))
+            self.ar_coef_ = float(res.params[n_comp]) if len(res.params) > n_comp and np.isfinite(res.params[n_comp]) else 0.0
+            self.intercept_ = float(np.mean(y_arr - Z_all @ self.coef_))
         except Exception:
-            gram = Z_train.T @ Z_train + 50.0 * np.eye(n_comp)
-            self.coef_ = np.linalg.solve(gram, Z_train.T @ y_centered)
+            y_centered_all = y_arr - self.mean_val_
+            gram = Z_all.T @ Z_all + 50.0 * np.eye(n_comp)
+            self.coef_ = np.linalg.solve(gram, Z_all.T @ y_centered_all)
+            self.ar_coef_ = 0.0
             self.intercept_ = self.mean_val_
         return self
 
@@ -93,7 +99,7 @@ class PyTorchLSTMRegressor(BaseEstimator, RegressorMixin):
         hidden_dim: int = 40,
         epochs: int = 28,
         lr: float = 0.004,
-        seq_len: int = 6,
+        seq_len: int = 24,
         batch_size: int = 1024,
         dropout: float = 0.25,
         max_train_points: int = 20000,
