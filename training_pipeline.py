@@ -14,11 +14,12 @@ import pandas as pd
 from datetime import datetime
 from scipy.stats import norm, ttest_rel
 from sklearn.metrics import root_mean_squared_error, mean_absolute_error, r2_score
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import RandomForestRegressor, HistGradientBoostingRegressor
 from sklearn.linear_model import RidgeCV
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from models_zoo import SarimaxForecaster, PyTorchLSTMRegressor
+from models_zoo import SarimaxForecaster, PyTorchLSTMRegressor, RidgeBoostingEnsemble
 from utils import CACHE_DIR, get_hopsworks_project, get_pkt_now, safe_fg_read
 
 HOPSWORKS_FG_NAME = "agent_weather_features"
@@ -122,17 +123,23 @@ def _compute_statistical_validation(y_true, y_pred_champ, y_pred_naive, val_rmse
     }
 
 
-def evaluate_metrics(y_true, y_pred):
-    """Computes RMSE, MAE, and R2 scores with edge-case guards."""
+def evaluate_metrics(y_true, y_pred, n_features: int = 30):
+    """Computes RMSE, MAE, R2, and Adjusted R2 scores with edge-case guards."""
     y_t = np.asarray(y_true, dtype=float)
     y_p = np.asarray(y_pred, dtype=float)
     rmse = root_mean_squared_error(y_t, y_p)
     mae = mean_absolute_error(y_t, y_p)
     r2 = r2_score(y_t, y_p) if len(y_t) >= 2 and np.var(y_t) > 1e-9 else 0.0
+    n_obs = len(y_t)
+    if n_obs > (n_features + 1) and np.isfinite(r2):
+        adj_r2 = 1.0 - (1.0 - float(r2)) * (n_obs - 1) / (n_obs - n_features - 1)
+    else:
+        adj_r2 = float(r2)
     return {
         "rmse": round(float(rmse), 3),
         "mae": round(float(mae), 3),
         "r2": round(float(r2), 3),
+        "adj_r2": round(float(adj_r2), 3),
     }
 
 
@@ -239,30 +246,51 @@ def run_training_pipeline(city: str = "New York"):
         m_sarimax.fit(X_train, y_train)
         sarimax_scores = evaluate_metrics(y_val, m_sarimax.predict(X_val))
 
-        # Family 2: Classical ML (Regularized RidgeCV + Random Forest)
+        # Family 2: Classical ML (Regularized RidgeCV, Random Forest, HistGradientBoosting)
         m_ridge = make_pipeline(
             StandardScaler(),
             RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0]),
         )
         m_ridge.fit(X_train, y_train)
-        ridge_scores = evaluate_metrics(y_val, m_ridge.predict(X_val))
+        ridge_scores = evaluate_metrics(y_val, m_ridge.predict(X_val), n_features=len(features))
 
         m_rf = RandomForestRegressor(
             n_estimators=80, max_depth=10, min_samples_leaf=5, random_state=42, n_jobs=-1
         )
         m_rf.fit(X_train, y_train)
-        rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val))
+        rf_scores = evaluate_metrics(y_val, m_rf.predict(X_val), n_features=len(features))
+
+        m_hgb = HistGradientBoostingRegressor(
+            max_iter=200, learning_rate=0.05, max_leaf_nodes=31, min_samples_leaf=30, l2_regularization=1.0, random_state=42
+        )
+        m_hgb.fit(X_train, y_train)
+        hgb_scores = evaluate_metrics(y_val, m_hgb.predict(X_val), n_features=len(features))
 
         # Family 3: Deep Learning (True 24h Sliding-Sequence PyTorch LSTM with Early Stopping)
         m_lstm = PyTorchLSTMRegressor(hidden_dim=40, epochs=28, lr=0.004, seq_len=24, batch_size=1024, dropout=0.25, max_train_points=20000)
         m_lstm.fit(X_train, y_train)
-        lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val))
+        lstm_scores = evaluate_metrics(y_val, m_lstm.predict(X_val), n_features=len(features))
+
+        # Family 4: Hybrid Ensemble (RidgeCV + HistGradientBoosting) + TimeSeriesSplit CV stability
+        m_ens = RidgeBoostingEnsemble(ridge_weight=0.5, max_iter=200, learning_rate=0.05)
+        m_ens.fit(X_train, y_train)
+        ens_scores = evaluate_metrics(y_val, m_ens.predict(X_val), n_features=len(features))
+
+        ts_cv_rmses = []
+        if len(X_train) >= 120:
+            for ti, vi in TimeSeriesSplit(n_splits=3).split(X_train):
+                fold_mod = make_pipeline(StandardScaler(), RidgeCV(alphas=[1.0, 100.0, 1000.0])).fit(X_train.iloc[ti], y_train.iloc[ti])
+                ts_cv_rmses.append(float(root_mean_squared_error(y_train.iloc[vi], fold_mod.predict(X_train.iloc[vi]))))
+        ts_cv_mean = round(float(np.mean(ts_cv_rmses)), 3) if ts_cv_rmses else champ_scores["rmse"] if False else 0.0
+        ts_cv_std = round(float(np.std(ts_cv_rmses)), 3) if ts_cv_rmses else 0.0
 
         candidates = [
             ("Statistical_SARIMAX", m_sarimax, sarimax_scores),
             ("Classical_Ridge", m_ridge, ridge_scores),
             ("Classical_RandomForest", m_rf, rf_scores),
+            ("Classical_HistGradientBoosting", m_hgb, hgb_scores),
             ("DeepLearning_LSTM", m_lstm, lstm_scores),
+            ("Ensemble_Ridge_HGB", m_ens, ens_scores),
         ]
         candidates.sort(key=lambda item: item[2]["rmse"])
         champ_name, champ_model, champ_scores = candidates[0]
@@ -311,7 +339,8 @@ def run_training_pipeline(city: str = "New York"):
             active_name = champ_name
             active_scores = champ_scores
             active_test_preds = champ_model.predict(X_test)
-            active_test_scores = evaluate_metrics(y_test, active_test_preds)
+            active_test_scores = evaluate_metrics(y_test, active_test_preds, n_features=len(features))
+            active_train_rmse = evaluate_metrics(y_train, champ_model.predict(X_train), n_features=len(features))["rmse"]
             active_improvement = improvement
             active_features = features
         else:
@@ -320,9 +349,11 @@ def run_training_pipeline(city: str = "New York"):
             active_scores = prev_meta.get("champion_scores", champ_scores)
             active_features = prev_meta.get("features_used", features)
             active_test_preds = active_model.predict(X_test[active_features])
-            active_test_scores = evaluate_metrics(y_test, active_test_preds)
+            active_test_scores = evaluate_metrics(y_test, active_test_preds, n_features=len(active_features))
+            active_train_rmse = evaluate_metrics(y_train, active_model.predict(X_train[active_features]), n_features=len(active_features))["rmse"]
             active_improvement = prev_meta.get("improvement_pct", improvement)
 
+        overfit_ratio = round(float(active_scores["rmse"]) / max(1e-6, float(active_train_rmse)), 2)
         stat_val = _compute_statistical_validation(y_test, active_test_preds, y_naive_test, active_scores["rmse"])
 
         incumbent_rmse = min(local_prev_rmse, hw_prev_rmse) if project else local_prev_rmse
@@ -357,8 +388,14 @@ def run_training_pipeline(city: str = "New York"):
                 "Statistical (SARIMAX)": sarimax_scores,
                 "Classical (Ridge)": ridge_scores,
                 "Classical (RandomForest)": rf_scores,
+                "Classical (HistGradientBoosting)": hgb_scores,
                 "Deep Learning (PyTorch LSTM)": lstm_scores,
+                "Ensemble (Ridge + HistGB)": ens_scores,
             },
+            "train_rmse": active_train_rmse,
+            "overfit_ratio": overfit_ratio,
+            "ts_cv_rmse": ts_cv_mean,
+            "ts_cv_std": ts_cv_std,
             "improvement_pct": active_improvement,
             "test_p_value": stat_val["test_p_value"],
             "test_significant": stat_val["test_significant"],
@@ -373,8 +410,8 @@ def run_training_pipeline(city: str = "New York"):
         print(
             f"[{metric.upper()}] Naive Val: {naive_scores['rmse']} | "
             f"SARIMAX: {sarimax_scores['rmse']} | Ridge: {ridge_scores['rmse']} | "
-            f"RF: {rf_scores['rmse']} | LSTM: {lstm_scores['rmse']} "
-            f"==> Champion: {active_name} (+{active_improvement}%) | Out-of-Sample Test RMSE: {active_test_scores['rmse']} (Naive: {naive_test_scores['rmse']})"
+            f"RF: {rf_scores['rmse']} | HGB: {hgb_scores['rmse']} | LSTM: {lstm_scores['rmse']} | Ens: {ens_scores['rmse']} "
+            f"==> Champion: {active_name} (+{active_improvement}%) | Test RMSE: {active_test_scores['rmse']} (Naive: {naive_test_scores['rmse']}) | FitRatio: {overfit_ratio}"
         )
 
     joblib.dump(tournament_results, REPORT_FILE)

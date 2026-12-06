@@ -14,6 +14,7 @@ import math
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Dict, Any, Tuple
 from utils import (
     fetch_raw_openweather,
@@ -74,6 +75,7 @@ def align_and_validate_hourly(
 
     out_of_range_count = 0
     present_sensors = [c for c in CORE_SENSOR_COLS if c in df.columns]
+    ny_hours = df["timestamp"].dt.tz_convert(ZoneInfo("America/New_York")).dt.hour
     for col in present_sensors:
         df[col] = pd.to_numeric(df[col], errors="coerce")
         lo, hi = VALID_RANGES[col]
@@ -84,6 +86,10 @@ def align_and_validate_hourly(
             df.loc[df[col].notna(), col] = df.loc[df[col].notna(), col] % 360.0
         else:
             invalid = df[col].notna() & ((df[col] < lo) | (df[col] > hi))
+            if col == "aqi":
+                invalid = invalid | (df[col].notna() & (df[col] <= 0.0))
+            elif col == "uv_index":
+                invalid = invalid | (df[col].notna() & (df[col] > 1.0) & ((ny_hours >= 22) | (ny_hours <= 4)))
             out_of_range_count += int(invalid.sum())
             df.loc[invalid, col] = np.nan
 

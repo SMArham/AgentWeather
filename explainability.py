@@ -42,8 +42,29 @@ def _get_shap_values(metric: str, sample_size: int = 80):
     import shap
 
     try:
-        # 1. Tree-based champion (e.g. RandomForest)
-        if hasattr(model, "estimators_"):
+        # 0. Hybrid Ensemble (RidgeCV + HistGradientBoosting) -> Exact additive SHAP linearity
+        if hasattr(model, "ridge_") and hasattr(model, "hgb_") and model.ridge_ is not None and model.hgb_ is not None:
+            w = float(getattr(model, "ridge_weight", 0.5))
+            X_sample = _sample_with_latest(df, features, sample_size)
+            X_bg = df[features].fillna(0.0).sample(min(100, len(df)), random_state=42)
+            preproc = model.ridge_[:-1]
+            linear_est = model.ridge_[-1]
+            lin_exp = shap.LinearExplainer(linear_est, preproc.transform(X_bg), feature_names=features)
+            lin_shap = np.asarray(lin_exp.shap_values(preproc.transform(X_sample)), dtype=float)
+            lin_base = float(np.asarray(lin_exp.expected_value, dtype=float).reshape(-1)[0])
+
+            tree_exp = shap.TreeExplainer(model.hgb_)
+            tree_shap = np.asarray(tree_exp.shap_values(X_sample), dtype=float)
+            tree_base_arr = np.asarray(tree_exp.expected_value, dtype=float).reshape(-1)
+            tree_base = float(tree_base_arr[0]) if len(tree_base_arr) else float(model.hgb_.predict(X_sample.iloc[[-1]])[0] - tree_shap[-1].sum())
+
+            shap_vals = w * lin_shap + (1.0 - w) * tree_shap
+            pred_val = float(model.predict(X_sample.iloc[[-1]])[0])
+            base_val = w * lin_base + (1.0 - w) * tree_base
+            return features, shap_vals, X_sample, base_val, pred_val
+
+        # 1. Tree-based champion (e.g. RandomForest or HistGradientBoostingRegressor)
+        if hasattr(model, "estimators_") or hasattr(model, "_predictors"):
             X_sample = _sample_with_latest(df, features, sample_size)
             explainer = shap.TreeExplainer(model)
             shap_vals = np.asarray(explainer.shap_values(X_sample), dtype=float)

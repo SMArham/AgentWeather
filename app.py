@@ -71,6 +71,8 @@ from eda import (
     compute_monthly_seasonality,
     get_monthly_boxplot_frame,
     compute_autocorrelation_profile,
+    SQL_PRESET_QUERIES,
+    run_readonly_sql_analytics,
 )
 from utils import (
     TARGET_CITY,
@@ -341,13 +343,18 @@ with tab_models:
                     if p_val is not None else "-"
                 )
                 c68, c95 = d.get("cal_68_pct"), d.get("cal_95_pct")
+                o_ratio = d.get("overfit_ratio")
+                ts_cv = d.get("ts_cv_rmse")
+                ts_std = d.get("ts_cv_std")
                 rows.append({
                     "Metric": m.upper(),
                     "Champion Model": d["champion_model"],
                     "Val RMSE (Champ / Naive)": f"{c_s['rmse']} / {n_s['rmse']}",
                     "Val MAE (Champ / Naive)": f"{c_s['mae']} / {n_s['mae']}",
-                    "Val R² (Champ / Naive)": f"{c_s['r2']} / {n_s['r2']}",
+                    "Val R² / Adj R²": f"{c_s['r2']} / {c_s.get('adj_r2', '-')}",
                     "Test RMSE / R²": f"{t_s.get('rmse', '-')} / {t_s.get('r2', '-')}",
+                    "Fit Ratio (Val/Tr)": f"{o_ratio}x" if o_ratio is not None else "-",
+                    "TS-CV RMSE": f"{ts_cv} ± {ts_std}" if ts_cv is not None and ts_std is not None else "-",
                     "Improvement": f"+{d['improvement_pct']}%",
                     "Test Significance": p_str,
                     "PI Cov (68%/95%)": f"{c68}% / {c95}%" if c68 is not None and c95 is not None else "-",
@@ -356,13 +363,19 @@ with tab_models:
                 })
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-            sel_m = st.selectbox("Inspect 3-Family Breakdown & Horizon Progression for Metric:", list(report.keys()))
+            sel_m = st.selectbox("Inspect 4-Family Model Breakdown & Horizon Progression for Metric:", list(report.keys()))
             if sel_m and "all_families" in report[sel_m]:
                 fam_map = dict(report[sel_m]["all_families"])
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
-                fam_df = pd.DataFrame(fam_map).T.reset_index()
-                fam_df.columns = ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²"]
-                st.dataframe(fam_df, width="stretch", hide_index=True)
+                fam_df = pd.DataFrame(fam_map).T.reset_index().rename(columns={
+                    "index": "Model Family",
+                    "rmse": "Validation RMSE",
+                    "mae": "Validation MAE",
+                    "r2": "Validation R²",
+                    "adj_r2": "Adjusted R²",
+                })
+                ordered_cols = [c for c in ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²", "Adjusted R²"] if c in fam_df.columns]
+                st.dataframe(fam_df[ordered_cols], width="stretch", hide_index=True)
 
             anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
             if sel_m and os.path.exists(anchor_file):
@@ -581,6 +594,24 @@ with tab_xai:
 
         st.markdown("**5d. Seasonal & Diurnal Hypothesis Tests (One-Way ANOVA F & Kruskal-Wallis H)**")
         st.dataframe(compute_variance_tests(df_eda), width="stretch", hide_index=True)
+
+        with st.expander("Read-Only Historical SQLite Views Explorer (`weather_history_view` & `monthly_weather_summary`)"):
+            preset_label = st.selectbox(
+                "Preset Analytical SQL Query:",
+                list(SQL_PRESET_QUERIES.keys()),
+                key="sql_preset_choice",
+            )
+            sql_input = st.text_area(
+                "SQL Query (Read-only SELECT / WITH over 2-year NY hourly views):",
+                value=SQL_PRESET_QUERIES[preset_label],
+                height=88,
+                key="sql_query_editor",
+            )
+            try:
+                sql_df = run_readonly_sql_analytics(df_eda, sql_input)
+                st.dataframe(sql_df, width="stretch", hide_index=True)
+            except ValueError as sql_err:
+                st.warning(f"Blocked non-SELECT query: {sql_err}")
 
         st.divider()
         st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")

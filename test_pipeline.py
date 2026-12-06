@@ -31,9 +31,9 @@ from feature_pipeline import (
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
-from copilot_agent import ask_agentweather_copilot
+from copilot_agent import ask_agentweather_copilot, query_historical_sql_tool
 from explainability import compute_shap_importance, compute_local_shap_explanation, compute_shap_full_bundle
-from eda import compute_summary_statistics, compute_correlation_matrix, compute_variance_tests
+from eda import compute_summary_statistics, compute_correlation_matrix, compute_variance_tests, run_readonly_sql_analytics
 
 
 def test_live_data_ingestion():
@@ -73,12 +73,20 @@ def test_feature_store_crud_and_integrity():
     assert abs(float(cleaned["temperature"].iloc[-1]) - (float(sample["temperature"].iloc[-1]) + 1.0)) < 1e-4, "Same-hour averaging failed!"
     assert not cleaned["temperature"].isnull().any(), "Null imputation failed!"
 
-    # Verify out-of-range detection nullifies invalid sensor values before imputation
+    # Verify out-of-range detection nullifies invalid sensor & domain-physics values before imputation
     bad_range = sample.copy()
     bad_range.loc[bad_range.index[3], "humidity"] = 250.0  # > 100% invalid
+    bad_range.loc[bad_range.index[4], "aqi"] = 0.0  # dead-sensor glitch (AQI <= 0)
     aligned_bad, stats_bad = align_and_validate_hourly(bad_range)
-    assert stats_bad["out_of_range_nullified"] >= 1, "Out-of-range check did not catch invalid humidity!"
-    assert pd.isna(aligned_bad.loc[3, "humidity"]), "Out-of-range humidity was not nullified prior to imputation!"
+    assert stats_bad["out_of_range_nullified"] >= 2, "Out-of-range check did not catch invalid humidity/aqi!"
+    assert pd.isna(aligned_bad.loc[3, "humidity"]) and pd.isna(aligned_bad.loc[4, "aqi"]), "Invalid sensor value was not nullified prior to imputation!"
+
+    ny_hours = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.tz_convert("America/New_York").dt.hour
+    night_rows = df[ny_hours.isin([1, 2, 3, 23])].tail(3).copy()
+    if not night_rows.empty:
+        night_rows.loc[night_rows.index[0], "uv_index"] = 4.5
+        aligned_night, stats_night = align_and_validate_hourly(night_rows)
+        assert stats_night["out_of_range_nullified"] >= 1 and pd.isna(aligned_night.loc[0, "uv_index"]), "NY nighttime UV > 1.0 glitch was not nullified!"
     print(f"  ✓ Feature Store CRUD & Hourly Alignment verified: {len(df)} New York hourly rows, 0 NaNs, 0 duplicates.")
 
 
@@ -96,9 +104,10 @@ def test_champion_models_benchmark():
         champ_rmse = d["champion_scores"]["rmse"]
         naive_rmse = d["naive_baseline_scores"]["rmse"]
         assert champ_rmse <= naive_rmse, f"Model failed baseline on {metric}!"
-        assert "all_families" in d and len(d["all_families"]) >= 3, f"Expected >= 3 model families for {metric}!"
+        assert "all_families" in d and len(d["all_families"]) >= 6, f"Expected >= 6 model candidates across 4 families for {metric}!"
         assert "test_p_value" in d and "cal_68_pct" in d and "cal_95_pct" in d, f"Missing statistical significance or PI calibration for {metric}!"
-        print(f"  ✓ {metric.upper()}: {d['champion_model']} ({champ_rmse}) beats Naive ({naive_rmse}) by +{d['improvement_pct']}% | p={d['test_p_value']} | PI68/95={d['cal_68_pct']}%/{d['cal_95_pct']}%")
+        assert "overfit_ratio" in d and "ts_cv_rmse" in d and "adj_r2" in d.get("test_scores", {}), f"Missing FitRatio/TS-CV/Adj-R² diagnostics for {metric}!"
+        print(f"  ✓ {metric.upper()}: {d['champion_model']} ({champ_rmse}) beats Naive ({naive_rmse}) by +{d['improvement_pct']}% | p={d['test_p_value']} | FitRatio={d['overfit_ratio']}x | TS-CV={d['ts_cv_rmse']} | PI68/95={d['cal_68_pct']}%/{d['cal_95_pct']}%")
 
 
 def test_langgraph_and_pkt_timezone():
@@ -144,7 +153,7 @@ def test_hazard_alerts_and_shap_edge_cases():
     alerts = _rule_based_alerts(extreme_forecast, attach_shap=True)
     assert len(alerts) >= 6, f"Expected alerts across all 6 metrics, got {len(alerts)}"
     assert any(a.get("drivers") for a in alerts), "SHAP drivers missing from hazard alerts!"
-    for shap_metric in ("temperature", "wind_speed", "uv_index", "precipitation"):
+    for shap_metric in ("temperature", "wind_speed", "uv_index", "precipitation", "aqi"):
         g_shap = compute_shap_importance(shap_metric)
         l_shap = compute_local_shap_explanation(shap_metric)
         bundle = compute_shap_full_bundle(shap_metric, sample_size=30)
@@ -205,6 +214,15 @@ def test_tiered_imputation_and_peak_validation():
     assert sp_corr.shape == (6, 6) and abs(float(sp_corr.loc["temperature", "temperature"]) - 1.0) < 1e-6, "Spearman correlation check failed!"
     vt_df = compute_variance_tests(df)
     assert len(vt_df) == 6 and vt_df.loc[vt_df["Metric"] == "TEMPERATURE", "Cycles Verified (p < 0.05)"].iloc[0].startswith("✅"), f"Seasonal/diurnal ANOVA test failed: {vt_df}"
+
+    # Verify read-only SQLite historical views & injection protection
+    sql_ok = run_readonly_sql_analytics(df, "SELECT month, ny_season, avg_temp_c FROM monthly_weather_summary ORDER BY month;")
+    assert len(sql_ok) == 12 and "avg_temp_c" in sql_ok.columns, f"SQLite monthly view query failed: {sql_ok}"
+    try:
+        run_readonly_sql_analytics(df, "DROP TABLE weather_history;")
+        raise AssertionError("Read-only SQL guard failed to reject DROP TABLE!")
+    except ValueError:
+        pass
     print(
         f"  ✓ Tiered Imputation & Peak Validation passed! "
         f"1-3h Log-AQI RMSE={val_metrics['short_aqi_log_rmse']} (Linear={val_metrics['short_aqi_linear_rmse']}), "
@@ -226,7 +244,11 @@ def test_tool_calling_copilot():
     assert offline_shap["used_llm"] is False and "get_shap_explainability_tool" in offline_shap["tools_used"], "Offline SHAP copilot fallback failed!"
     offline_models = ask_agentweather_copilot("Which champion model won RMSE benchmark?", state=sample_state, skip_llm=True)
     assert "get_model_tournament_tool" in offline_models["tools_used"] and "RMSE" in offline_models["answer"], "Offline benchmark copilot fallback failed!"
-    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool fallbacks passed!")
+    offline_sql = ask_agentweather_copilot("Show monthly historical SQL weather summary", state=sample_state, skip_llm=True)
+    assert "query_historical_sql_tool" in offline_sql["tools_used"], "Offline SQL copilot routing failed!"
+    sql_guard = query_historical_sql_tool.invoke({"sql_query": "DROP TABLE weather_history;"})
+    assert "error" in sql_guard.lower(), "Copilot SQL tool did not block destructive SQL!"
+    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool & SQL fallbacks passed!")
 
 
 if __name__ == "__main__":

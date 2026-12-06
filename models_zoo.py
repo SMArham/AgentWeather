@@ -11,6 +11,9 @@ import torch.nn as nn
 from torch.utils.data import TensorDataset, DataLoader
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.decomposition import PCA
+from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.linear_model import RidgeCV
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 
@@ -202,3 +205,35 @@ class PyTorchLSTMRegressor(BaseEstimator, RegressorMixin):
                 preds_chunks.append(self.net_(xb).cpu().numpy())
         preds_scaled = np.concatenate(preds_chunks, axis=0) if preds_chunks else np.array([], dtype=np.float32)
         return preds_scaled * self.y_std_ + self.y_mean_
+
+
+class RidgeBoostingEnsemble(BaseEstimator, RegressorMixin):
+    """Hybrid linear + gradient-boosted ensemble combining regularized RidgeCV with HistGradientBoosting."""
+
+    def __init__(self, ridge_weight: float = 0.5, max_iter: int = 200, learning_rate: float = 0.05):
+        self.ridge_weight = ridge_weight
+        self.max_iter = max_iter
+        self.learning_rate = learning_rate
+        self.ridge_ = None
+        self.hgb_ = None
+
+    def fit(self, X, y):
+        self.ridge_ = make_pipeline(
+            StandardScaler(),
+            RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 1000.0, 2500.0, 5000.0]),
+        )
+        self.hgb_ = HistGradientBoostingRegressor(
+            max_iter=self.max_iter,
+            learning_rate=self.learning_rate,
+            max_leaf_nodes=31,
+            min_samples_leaf=30,
+            l2_regularization=1.0,
+            random_state=42,
+        )
+        self.ridge_.fit(X, y)
+        self.hgb_.fit(X, y)
+        return self
+
+    def predict(self, X):
+        w = float(self.ridge_weight)
+        return w * self.ridge_.predict(X) + (1.0 - w) * self.hgb_.predict(X)
