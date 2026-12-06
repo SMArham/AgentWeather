@@ -452,7 +452,11 @@ with tab_xai:
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
-        shap_bundle = _load_shap_bundle(shap_m)
+        try:
+            shap_bundle = _load_shap_bundle(shap_m)
+        except Exception as shap_err:
+            shap_bundle = None
+            st.warning(f"SHAP visualization paused for {shap_m.upper()}: {sanitize_error(shap_err)}")
         if shap_bundle:
             g_shap = shap_bundle["global_df"]
             wf = shap_bundle["waterfall"]

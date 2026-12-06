@@ -694,3 +694,16 @@ def trigger_background_mr_sync(model_dir: str, report_file: str, target_metrics:
         daemon=True,
     )
     t.start()
+
+
+def safe_joblib_load(path: str):
+    """Loads joblib artifacts with cross-version scikit-learn `_loss` module compatibility."""
+    import sys
+    import joblib
+    if "_loss" not in sys.modules:
+        try:
+            import sklearn._loss._loss as _sk_loss
+            sys.modules.setdefault("_loss", _sk_loss)
+        except Exception:
+            pass
+    return joblib.load(path)

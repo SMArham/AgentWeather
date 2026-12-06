@@ -10,6 +10,7 @@ import os
 import joblib
 import numpy as np
 import pandas as pd
+import utils as _utils
 from utils import CACHE_DIR, hydrate_cache_from_bootstrap
 
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
@@ -31,12 +32,13 @@ def _get_shap_values(metric: str, sample_size: int = 80):
     hydrate_cache_from_bootstrap(include_models=True)
     if not (os.path.exists(REPORT_FILE) and os.path.exists(FEATURE_STORE_CSV)):
         return None, None, None, 0.0, 0.0
-    report = joblib.load(REPORT_FILE)
+    _load = getattr(_utils, "safe_joblib_load", joblib.load)
+    report = _load(REPORT_FILE)
     model_path = os.path.join(MODEL_DIR, f"{metric}_champion.joblib")
     if metric not in report or not os.path.exists(model_path):
         return None, None, None, 0.0, 0.0
 
-    model = joblib.load(model_path)
+    model = _load(model_path)
     features = report[metric]["features_used"]
     df = pd.read_csv(FEATURE_STORE_CSV)
     import shap

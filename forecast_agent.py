@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from scipy.interpolate import PchipInterpolator
 from state import AgentWeatherState
+import utils as _utils
 from utils import (
     log_forecast_ledger,
     get_pkt_now,
@@ -252,7 +253,8 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
         if os.path.exists(model_path) and metric in training_meta:
             uncertainty[metric] = float(training_meta[metric]["champion_scores"]["rmse"])
             try:
-                model = joblib.load(model_path)
+                _load = getattr(_utils, "safe_joblib_load", joblib.load)
+                model = _load(model_path)
                 feature_cols = training_meta[metric]["features_used"]
                 seq_window = max(24, int(getattr(model, "seq_len", 24)))
                 X_input = df_city.iloc[-seq_window:][feature_cols].fillna(0.0)
