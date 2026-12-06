@@ -84,16 +84,16 @@ def _get_shap_values(metric: str, sample_size: int = 80):
             seq_len = getattr(model, "seq_len", 12)
             eval_df = df[features].fillna(0.0).tail(sample_size + seq_len)
             X_eval_scaled = model.scaler_.transform(eval_df.to_numpy(dtype=np.float32)).astype(np.float32)
-            X_eval_seq = model.build_sequences(X_eval_scaled)[-min(30, sample_size):]
+            X_eval_seq = model.build_sequences(X_eval_scaled)[-min(20, sample_size):]
 
-            bg_df = df[features].fillna(0.0).tail(min(400, len(df)))
+            bg_df = df[features].fillna(0.0).tail(min(300, len(df)))
             X_bg_scaled = model.scaler_.transform(bg_df.to_numpy(dtype=np.float32)).astype(np.float32)
-            X_bg_seq = model.build_sequences(X_bg_scaled)[::max(1, len(bg_df) // 50)][:50]
+            X_bg_seq = model.build_sequences(X_bg_scaled)[::max(1, len(bg_df) // 25)][:25]
 
             wrapper = _LSTMShapWrapper(model.net_)
             wrapper.eval()
             explainer = shap.GradientExplainer(wrapper, torch.from_numpy(X_bg_seq))
-            raw_shap = explainer.shap_values(torch.from_numpy(X_eval_seq))
+            raw_shap = explainer.shap_values(torch.from_numpy(X_eval_seq), nsamples=64)
             if isinstance(raw_shap, list):
                 raw_shap = raw_shap[0]
             raw_arr = np.asarray(raw_shap)

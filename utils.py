@@ -124,8 +124,23 @@ def hydrate_cache_from_bootstrap(include_models: bool = True) -> None:
         if include_models:
             cache_rep = os.path.join(CACHE_DIR, "training_report.joblib")
             boot_rep = os.path.join(BOOTSTRAP_DIR, "training_report.joblib")
-            if not os.path.exists(cache_rep) and os.path.exists(boot_rep):
-                _atomic_copy(boot_rep, cache_rep)
+            boot_is_newer = False
+            if os.path.exists(boot_rep):
+                if not os.path.exists(cache_rep):
+                    boot_is_newer = True
+                else:
+                    try:
+                        import joblib
+                        c_meta = joblib.load(cache_rep)
+                        b_meta = joblib.load(boot_rep)
+                        c_ts = pd.to_datetime(next(iter(c_meta.values()), {}).get("trained_at_pkt"), utc=True)
+                        b_ts = pd.to_datetime(next(iter(b_meta.values()), {}).get("trained_at_pkt"), utc=True)
+                        if pd.notna(b_ts) and (pd.isna(c_ts) or b_ts > c_ts):
+                            boot_is_newer = True
+                    except Exception:
+                        pass
+                if boot_is_newer:
+                    _atomic_copy(boot_rep, cache_rep)
 
             boot_models_dir = os.path.join(BOOTSTRAP_DIR, "models")
             cache_models_dir = os.path.join(CACHE_DIR, "models")
@@ -135,7 +150,7 @@ def hydrate_cache_from_bootstrap(include_models: bool = True) -> None:
                     if fn.endswith(".joblib"):
                         src_m = os.path.join(boot_models_dir, fn)
                         dst_m = os.path.join(cache_models_dir, fn)
-                        if not os.path.exists(dst_m) or (
+                        if boot_is_newer or not os.path.exists(dst_m) or (
                             fn == "horizon_anchors.joblib" and os.path.getmtime(src_m) > os.path.getmtime(dst_m) + 1.0
                         ):
                             _atomic_copy(src_m, dst_m)
