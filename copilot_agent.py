@@ -105,6 +105,9 @@ def get_model_tournament_tool(metric: str = "all") -> str:
             "test_rmse": d.get("test_scores", {}).get("rmse"),
             "test_r2": d.get("test_scores", {}).get("r2"),
             "improvement_vs_naive_pct": d["improvement_pct"],
+            "test_p_value": d.get("test_p_value"),
+            "cal_68_pct": d.get("cal_68_pct"),
+            "cal_95_pct": d.get("cal_95_pct"),
             "excluded_imputed_targets": d.get("excluded_imputed_targets", 0),
         }
     return json.dumps(summary)
@@ -138,6 +141,8 @@ def query_telemetry_and_drift_tool(hours: int = 48) -> str:
         "imputed_rows_total": imputed_count,
         "telemetry_stats": stats,
         "data_drift_ks": _CONTEXT_STATE.get("data_drift_score"),
+        "data_drift_pvalue": _CONTEXT_STATE.get("data_drift_pvalue"),
+        "worst_drift_metric": _CONTEXT_STATE.get("worst_drift_metric"),
         "model_drift_ratio": _CONTEXT_STATE.get("model_drift_score"),
         "drift_detected": _CONTEXT_STATE.get("drift_detected"),
         "schema_verified": _CONTEXT_STATE.get("schema_verified", True),

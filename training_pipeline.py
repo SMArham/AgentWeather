@@ -12,6 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from datetime import datetime
+from scipy.stats import norm, ttest_rel
 from sklearn.metrics import root_mean_squared_error, mean_absolute_error, r2_score
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import RidgeCV
@@ -35,7 +36,7 @@ MIN_IMPROVEMENT_FACTOR = 0.995  # Require >=0.5% RMSE gain over cloud incumbent 
 
 
 def _train_horizon_anchors(df: pd.DataFrame, df_ts: pd.DataFrame, features: list) -> dict:
-    """Trains causal multi-horizon RidgeCV anchor models (+1h, +3h, +6h, +12h) for ML-driven trajectory curves."""
+    """Trains causal multi-horizon RidgeCV anchor models (+1h..+18h) on strict 70/15/15 split & logs error decay."""
     anchors = {}
     for metric in TARGET_METRICS:
         if metric not in df.columns:
@@ -52,16 +53,73 @@ def _train_horizon_anchors(df: pd.DataFrame, df_ts: pd.DataFrame, features: list
             mask = target_s.notna() & (~target_imp)
             X_h = df.loc[mask, features].fillna(0.0)
             y_h = target_s.loc[mask]
+            y_cur = df.loc[mask, metric]
             if len(X_h) < 50:
                 continue
-            fit_end = int(len(X_h) * 0.85)  # Keep 15% out-of-sample test strictly untouched
+            n_h = len(X_h)
+            train_end = max(10, int(n_h * 0.70))
+            val_end = max(train_end + 5, int(n_h * 0.85))
             m_h = make_pipeline(
                 StandardScaler(),
                 RidgeCV(alphas=[1.0, 10.0, 100.0, 500.0, 2000.0]),
             )
-            m_h.fit(X_h.iloc[:fit_end], y_h.iloc[:fit_end])
-            anchors[metric][h] = {"model": m_h, "features_used": list(features)}
+            m_h.fit(X_h.iloc[:train_end], y_h.iloc[:train_end])
+            val_scores = evaluate_metrics(y_h.iloc[train_end:val_end], m_h.predict(X_h.iloc[train_end:val_end]))
+            test_scores = evaluate_metrics(y_h.iloc[val_end:], m_h.predict(X_h.iloc[val_end:]))
+            naive_test = evaluate_metrics(y_h.iloc[val_end:], y_cur.iloc[val_end:])
+            anchors[metric][h] = {
+                "model": m_h,
+                "features_used": list(features),
+                "val_rmse": val_scores["rmse"],
+                "test_rmse": test_scores["rmse"],
+                "test_r2": test_scores["r2"],
+                "naive_test_rmse": naive_test["rmse"],
+            }
     return anchors
+
+
+def _compute_statistical_validation(y_true, y_pred_champ, y_pred_naive, val_rmse: float, horizon: int = 24) -> dict:
+    """Computes Diebold-Mariano HAC MSE test (24h overlapping forecast lag) and 68%/95% PI calibration."""
+    y_t = np.asarray(y_true, dtype=float)
+    y_c = np.asarray(y_pred_champ, dtype=float)
+    y_n = np.asarray(y_pred_naive, dtype=float)
+    abs_err_c = np.abs(y_t - y_c)
+    sq_err_c = (y_t - y_c) ** 2
+    sq_err_n = (y_t - y_n) ** 2
+    diff = sq_err_c - sq_err_n
+
+    p_val = 1.0
+    if len(diff) >= 10 and np.any(np.abs(diff) > 1e-12):
+        try:
+            d_mean = float(np.mean(diff))
+            if d_mean < 0.0:
+                d_c = diff - d_mean
+                gamma0 = float(np.mean(d_c ** 2))
+                max_lag = min(max(0, horizon - 1), len(diff) // 4)
+                var_hac = gamma0
+                for k in range(1, max_lag + 1):
+                    w_k = 1.0 - (k / float(max_lag + 1))
+                    cov_k = float(np.mean(d_c[k:] * d_c[:-k]))
+                    var_hac += 2.0 * w_k * cov_k
+                var_hac = max(var_hac, gamma0 * 0.25)
+                dm_stat = d_mean / np.sqrt(var_hac / len(diff)) if var_hac > 1e-12 else 0.0
+                p_dm = float(norm.cdf(dm_stat))
+                p_val = p_dm if np.isfinite(p_dm) else 1.0
+            else:
+                _, p_t = ttest_rel(sq_err_c, sq_err_n, alternative="less")
+                p_val = float(p_t) if np.isfinite(p_t) else 1.0
+        except Exception:
+            p_val = 1.0
+
+    sig_floor = max(1e-6, float(val_rmse))
+    cal_68 = float(np.mean(abs_err_c <= sig_floor) * 100.0) if len(abs_err_c) else 0.0
+    cal_95 = float(np.mean(abs_err_c <= (1.96 * sig_floor)) * 100.0) if len(abs_err_c) else 0.0
+    return {
+        "test_p_value": round(p_val, 6),
+        "test_significant": bool(p_val < 0.05),
+        "cal_68_pct": round(cal_68, 1),
+        "cal_95_pct": round(cal_95, 1),
+    }
 
 
 def evaluate_metrics(y_true, y_pred):
@@ -252,7 +310,8 @@ def run_training_pipeline(city: str = "New York"):
             active_model = champ_model
             active_name = champ_name
             active_scores = champ_scores
-            active_test_scores = evaluate_metrics(y_test, champ_model.predict(X_test))
+            active_test_preds = champ_model.predict(X_test)
+            active_test_scores = evaluate_metrics(y_test, active_test_preds)
             active_improvement = improvement
             active_features = features
         else:
@@ -260,8 +319,11 @@ def run_training_pipeline(city: str = "New York"):
             active_name = prev_meta.get("champion_model", champ_name)
             active_scores = prev_meta.get("champion_scores", champ_scores)
             active_features = prev_meta.get("features_used", features)
-            active_test_scores = evaluate_metrics(y_test, active_model.predict(X_test[active_features]))
+            active_test_preds = active_model.predict(X_test[active_features])
+            active_test_scores = evaluate_metrics(y_test, active_test_preds)
             active_improvement = prev_meta.get("improvement_pct", improvement)
+
+        stat_val = _compute_statistical_validation(y_test, active_test_preds, y_naive_test, active_scores["rmse"])
 
         incumbent_rmse = min(local_prev_rmse, hw_prev_rmse) if project else local_prev_rmse
         if prev_city != city or incumbent_rmse == float("inf"):
@@ -298,6 +360,10 @@ def run_training_pipeline(city: str = "New York"):
                 "Deep Learning (PyTorch LSTM)": lstm_scores,
             },
             "improvement_pct": active_improvement,
+            "test_p_value": stat_val["test_p_value"],
+            "test_significant": stat_val["test_significant"],
+            "cal_68_pct": stat_val["cal_68_pct"],
+            "cal_95_pct": stat_val["cal_95_pct"],
             "replaced_registry": replaced,
             "excluded_imputed_targets": int(target_imputed.sum()),
             "features_used": active_features,

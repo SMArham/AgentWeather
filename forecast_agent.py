@@ -30,17 +30,19 @@ TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "p
 NY_TZ = ZoneInfo("America/New_York")
 
 
-def _compute_anchor_predictions(latest_row: pd.Series) -> dict:
-    """Predicts intermediate +1h, +3h, +6h, +12h, +18h horizons using trained multi-horizon RidgeCV anchors."""
+def _compute_anchor_predictions(latest_row: pd.Series) -> tuple[dict, dict]:
+    """Predicts intermediate +1h..+18h horizons and extracts calibrated per-horizon validation RMSEs."""
     if not os.path.exists(ANCHOR_FILE):
-        return {}
+        return {}, {}
     try:
         anchors = joblib.load(ANCHOR_FILE)
     except Exception:
-        return {}
+        return {}, {}
     preds = {}
+    rmses = {}
     for metric, horizon_map in anchors.items():
         m_preds = {}
+        m_rmses = {}
         for h, bundle in horizon_map.items():
             try:
                 feats = bundle["features_used"]
@@ -48,11 +50,15 @@ def _compute_anchor_predictions(latest_row: pd.Series) -> dict:
                 val = float(bundle["model"].predict(X_one)[0])
                 if np.isfinite(val):
                     m_preds[int(h)] = val
+                if bundle.get("val_rmse") is not None:
+                    m_rmses[int(h)] = float(bundle["val_rmse"])
             except Exception:
                 continue
         if m_preds:
             preds[metric] = m_preds
-    return preds
+        if m_rmses:
+            rmses[metric] = m_rmses
+    return preds, rmses
 
 
 def _pchip_curve_from_anchors(t0_val: float, t24_val: float, m_anchors: dict | None, hours: list[int]) -> list[float]:
@@ -70,11 +76,26 @@ def _pchip_curve_from_anchors(t0_val: float, t24_val: float, m_anchors: dict | N
     return [float(interp(h)) for h in hours]
 
 
+def _interpolate_horizon_band(horizon_rmse_map: dict | None, full_rmse: float, hours: list[int]) -> list[float]:
+    """Interpolates empirical horizon RMSE progression across [0, +1, +3, +6, +12, +18, +24]."""
+    if not horizon_rmse_map:
+        return [float(full_rmse) * math.sqrt(h / 24.0) for h in hours]
+    pts = [(0, 0.0)]
+    for h in sorted(horizon_rmse_map.keys()):
+        if 0 < h < 24:
+            pts.append((int(h), max(0.0, float(horizon_rmse_map[h]))))
+    pts.append((24, max(0.0, float(full_rmse))))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return [float(np.interp(h, xs, ys)) for h in hours]
+
+
 def generate_24h_trajectory(
     latest_row: pd.Series,
     scalar_forecasts: dict,
     uncertainty: dict | None = None,
     anchor_predictions: dict | None = None,
+    anchor_rmses: dict | None = None,
 ) -> pd.DataFrame:
     """
     Constructs a 24-hour trajectory curve (displayed in PKT, solar physics in America/New_York).
@@ -86,6 +107,7 @@ def generate_24h_trajectory(
     anchor_predictions = anchor_predictions or {}
     temp_rmse = float(uncertainty.get("temperature", 3.2))
     aqi_rmse = float(uncertainty.get("aqi", 17.5))
+    anchor_rmses = anchor_rmses or {}
     uv_peak = max(0.5, float(scalar_forecasts.get("uv_index", 2.0)) * 1.35)
     trajectory = []
 
@@ -99,6 +121,8 @@ def generate_24h_trajectory(
     }
 
     hours_grid = list(range(1, 25))
+    temp_bands = _interpolate_horizon_band(anchor_rmses.get("temperature"), temp_rmse, hours_grid)
+    aqi_bands = _interpolate_horizon_band(anchor_rmses.get("aqi"), aqi_rmse, hours_grid)
     ml_curves = {}
     for m in TARGET_METRICS:
         if m in anchor_predictions and len(anchor_predictions[m]) >= 2:
@@ -138,9 +162,8 @@ def generate_24h_trajectory(
         raw_precip = ml_curves["precipitation"][idx_h] if "precipitation" in ml_curves else (1 - w) * t0["precipitation"] + w * scalar_forecasts.get("precipitation", 0.0)
         hour_precip = round(max(0.0, float(raw_precip)), 2)
 
-        horizon_scale = math.sqrt(w)
-        temp_band = round(temp_rmse * horizon_scale, 2)
-        aqi_band = round(aqi_rmse * horizon_scale, 1)
+        temp_band = round(temp_bands[idx_h], 2)
+        aqi_band = round(aqi_bands[idx_h], 1)
 
         trajectory.append({
             "timestamp": target_pkt.strftime("%Y-%m-%d %H:00 PKT"),
@@ -259,10 +282,10 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     hum_val = forecasts.get("humidity", 55.0)
     forecasts["rain_probability"] = min(98.0, max(5.0, round((precip_val * 35.0) + max(0.0, hum_val - 65.0) * 0.8, 0)))
 
-    anchor_preds = _compute_anchor_predictions(latest_row)
+    anchor_preds, anchor_rmses = _compute_anchor_predictions(latest_row)
     trajectory_mode = "Multi-Horizon ML (+1h/+3h/+6h/+12h/+18h/+24h PCHIP)" if anchor_preds else "NY Diurnal Anchor Interpolation"
     df_trajectory = generate_24h_trajectory(
-        latest_row, forecasts, uncertainty=uncertainty, anchor_predictions=anchor_preds
+        latest_row, forecasts, uncertainty=uncertainty, anchor_predictions=anchor_preds, anchor_rmses=anchor_rmses
     )
     log_forecast_ledger(city, forecasts)
 

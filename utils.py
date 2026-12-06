@@ -97,6 +97,7 @@ import threading
 import atexit
 
 _BOOTSTRAP_LOCK = threading.Lock()
+_LOG_FILE_LOCK = threading.Lock()
 _HW_MR_SYNC_STARTED = False
 
 
@@ -510,8 +511,9 @@ def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
         "horizon": "24h",
         "predictions": forecast_dict
     }
-    with open(FORECAST_LEDGER_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+    with _LOG_FILE_LOCK:
+        with open(FORECAST_LEDGER_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
     sync_log_to_hopsworks("forecast_ledger", record)
 
 def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS", error: Optional[str] = None) -> None:
@@ -526,12 +528,14 @@ def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: flo
     }
     if error:
         record["error"] = sanitize_error(error)
-    with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+    with _LOG_FILE_LOCK:
+        with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+        if status != "SUCCESS":
+            with open(FAILURE_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
     sync_log_to_hopsworks("agent_call_log", record)
     if status != "SUCCESS":
-        with open(FAILURE_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
         sync_log_to_hopsworks("failure_log", record)
 
 def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str) -> None:
@@ -544,8 +548,9 @@ def log_drift_event(metric: str, drift_type: str, score: float, threshold: float
         "threshold": threshold,
         "action": action
     }
-    with open(DRIFT_LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+    with _LOG_FILE_LOCK:
+        with open(DRIFT_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
     sync_log_to_hopsworks("drift_log", record)
 
 def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]:

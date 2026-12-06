@@ -22,6 +22,9 @@ class AgentWeatherState(TypedDict, total=False):
     weather_report_skipped: bool
     report_quality_score: int
     data_drift_score: float
+    data_drift_pvalue: float
+    worst_drift_metric: str
+    drift_breakdown: List[Dict[str, Any]]
     model_drift_score: float
     drift_detected: bool
     team_drift_alert: str

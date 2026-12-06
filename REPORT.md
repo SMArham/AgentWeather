@@ -41,22 +41,22 @@ Known clean observations (including `aqi >= 140` alert episodes, max `203.0`) we
 ---
 
 ## 3. Model Choices ("One Model Per Metric"), Split & Benchmarks
-Following the recommended **one model per metric** architecture, each of the 6 target metrics independently evaluates 4 candidate models across 3 model families on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets across `17,589+` clean hourly rows, `0` imputed targets included), alongside 30 causal intermediate `RidgeCV` anchor models (`+1h/+3h/+6h/+12h/+18h`) for PCHIP multi-horizon trajectory inference:
+Following the recommended **one model per metric** architecture, each of the 6 target metrics independently evaluates 4 candidate models across 3 model families on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets across `17,589+` clean hourly rows, `0` imputed targets included), paired with a **Diebold-Mariano HAC MSE significance test (`h=24` lag)** vs 24h Naive Persistence, **68%/95% Prediction Interval (PI) calibration**, and 30 leak-free `70/15/15` intermediate `RidgeCV` anchors (`+1h/+3h/+6h/+12h/+18h`) powering multi-horizon PCHIP inference & empirical RMSE error cones:
 1. **Statistical Time-Series:** Contiguous 1-hour `SARIMAX(1,0,1)` (`statsmodels`) paired with global multi-season PCA exogenous space (saving `ar_coef_`)
 2. **Classical ML:** `RidgeCV` & `RandomForestRegressor` (`scikit-learn`)
 3. **Deep Learning:** True 24-hour sliding-sequence `PyTorch LSTM` (`torch.nn.LSTM`, `(batch, 24, F)` with mini-batch AdamW, dropout regularization, and internal 12% chronological early stopping; existing `6h` UV incumbent preserved by the 0.5% promotion gate)
 
 ### Benchmarks (Beats 24h Naive Persistence Baseline Across All 6 Metrics)
-| Metric | Champion Model | Val Naive RMSE | Val Champion RMSE | Val MAE | Val R² | Test RMSE (Champ / Naive) | Test R² | Improvement |
+| Metric | Champion Model | Val Naive RMSE | Val Champ RMSE | Val R² | Test RMSE (Champ / Naive) | Test R² | Improvement | DM `p`-val / PI (68%/95%) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Precipitation** | Statistical SARIMAX (1h) | 1.136 | **0.802** | 0.291 | 0.009 | **0.780** / 1.089 | -0.012 | **+29.4%** |
-| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.534 | **1.162** | 0.908 | 0.177 | **1.326** / 1.574 | 0.092 | **+23.6%** |
-| **Humidity** | Classical RidgeCV | 19.623 | **16.134** | 13.125 | 0.395 | **12.761** / 15.223 | 0.421 | **+18.7%** |
-| **UV Index** | Deep Learning LSTM (6h Seq) | 1.158 | **0.970** | 0.508 | 0.833 | **0.605** / 0.676 | 0.824 | **+16.2%** |
-| **AQI** | Deep Learning LSTM (24h Seq) | 21.705 | **18.500** | 13.176 | 0.379 | **12.826** / 17.755 | 0.401 | **+14.8%** |
-| **Temperature** | Classical RidgeCV | 3.610 | **3.261** | 2.508 | 0.686 | **3.063** / 3.255 | 0.775 | **+9.7%** |
+| **Precipitation** | Statistical SARIMAX (1h) | 1.136 | **0.802** | 0.009 | **0.780** / 1.089 | -0.012 | **+29.4%** | `0.0019` / `95.4% / 97.2%` |
+| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.534 | **1.162** | 0.177 | **1.326** / 1.574 | 0.092 | **+23.6%** | `0.0024` / `66.8% / 93.1%` |
+| **Humidity** | Classical RidgeCV | 19.623 | **16.134** | 0.395 | **12.761** / 15.223 | 0.421 | **+18.7%** | `0.0003` / `79.4% / 98.8%` |
+| **UV Index** | Deep Learning LSTM (6h Seq) | 1.158 | **0.970** | 0.833 | **0.605** / 0.676 | 0.824 | **+16.2%** | `0.0314` / `92.3% / 97.3%` |
+| **AQI** | Deep Learning LSTM (24h Seq) | 21.705 | **18.500** | 0.379 | **12.826** / 17.755 | 0.401 | **+14.8%** | `1e-06` / `84.9% / 98.9%` |
+| **Temperature** | Classical RidgeCV | 3.610 | **3.261** | 0.686 | **3.063** / 3.255 | 0.775 | **+9.7%** | `0.1437` / `72.0% / 95.8%` |
 
-*All 3 Model Families Represented:* Contiguous-1h `Statistical_SARIMAX` cut Precipitation error by **+29.4%** over 24h persistence (`0.802` vs `1.136`), `DeepLearning_LSTM` led Wind Speed (`+23.6%`), UV Index (`+16.2%`), and AQI (`+14.8%`), while `Classical_Ridge` led Humidity (`+18.7%`) and Temperature (`+9.7%`, strong diurnal solar cycles with `R² = 0.775` out-of-sample).
+*All 3 Model Families & Statistical Validation:* Contiguous-1h `Statistical_SARIMAX` cut Precipitation error by **+29.4%** (`p_DM = 0.0019`), `DeepLearning_LSTM` led Wind Speed (`+23.6%`), UV Index (`+16.2%`), and AQI (`+14.8%`), while `Classical_Ridge` led Humidity (`+18.7%`) and Temperature (`+9.7%`, `R² = 0.775` out-of-sample, near-Gaussian `72.0% / 95.8%` PI coverage). Five of six metrics achieve strict $p_{\text{DM}} < 0.05$ under 24h-HAC variance adjustment.
 
 ---
 
@@ -71,5 +71,5 @@ Following the recommended **one model per metric** architecture, each of the 6 t
 ## 5. Agentic Performance, EDA & Verification
 - **LangGraph Graph (`graph.py`, `state.py`):** Hybrid sequential + conditional + parallel fan-out architecture (`Forecast ➔ Alert ➔ [Conditional Weather Report || Drift]`) with `Annotated` `operator.add` log reducers and LangSmith tracing metadata.
 - **SHAP-Grounded Briefings, Schema-First Outputs & Tool-Calling Copilot (`alert_agent.py`, `weather_report_agent.py`, `copilot_agent.py`):** Hazard alerts attach top local SHAP drivers and `AlertSummarySchema` summaries; weather broadcasts pair reusable `ChatPromptTemplate` + Pydantic `WeatherReportSchema` with exact deterministic metric rendering and a deterministic Compliance Critic guard (`report_quality_score`, eliminating unit hallucinations); and an interactive on-demand Copilot (`copilot_agent.py`) answers user questions using `@tool` calls (`tool_calls` → `ToolMessage` loop) and bounded conversation memory over live forecasts, SHAP attributions, tournament benchmarks, and telemetry history without slowing startup or adding vector-DB bloat.
-- **Thorough 2-Year EDA & Full SHAP Dashboard (`eda.py`, `explainability.py`, `app.py`):** Displays 24h KPIs + Multi-Horizon ML PCHIP trajectory curves (`+1h/+3h/+6h/+12h/+18h/+24h`) with `±1×RMSE` bands, 2-year distributions + monthly seasonal boxplots, NY-local 6-metric native-scale diurnal & 12-month seasonal 2×3 subplots, temporal ACF (`1h..48h`) bar chart & lag table, Global SHAP Bar + Waterfall (`E[f(x)] -> f(x)`) + Beeswarm + Dependence plots, Training-Serving Parity status, Imputation Peak Validation KPIs, on-demand Copilot chat, and merged Local + Hopsworks observability logs.
+- **Thorough 2-Year EDA, Statistical Validation & Full SHAP Dashboard (`eda.py`, `explainability.py`, `app.py`):** Displays 24h KPIs + Multi-Horizon ML PCHIP trajectory curves (`+1h..+24h`) with empirical horizon RMSE cones, Five-Number Summary (`Min, Q1, Median, Q3, Max`) + `IQR` + `Skewness` + zero-inflated `3σ` tail %, Pearson vs Spearman correlation toggle, monthly seasonal boxplots, NY-local 2×3 native-scale diurnal/seasonal subplots, ACF (`1h..48h`) chart, **One-Way ANOVA `F` + Kruskal-Wallis `H` (`p < 0.05`)** hypothesis tests, full SHAP suite (Global Bar + Waterfall + Beeswarm + Dependence), 5-metric KS + `p`-value + Median-shift drift diagnostics, and thread-safe merged observability logs.
 - **CI/CD & End-to-End Verification (`test_pipeline.py`, `.github/workflows/`):** Automated hourly ingestion (`feature_pipeline.yml` with `TEAM_WEBHOOK_URL`), daily training (`training_pipeline.yml`), 4-hour Playwright keep-awake (`keep_awake.yml`), and push/PR CI verification (`ci_tests.yml`) with **8/8 verification suites passing** (including SHAP additivity checks, parallel LangGraph assertions, Pydantic compliance checks, and tool-calling Copilot tests) and zero `AppTest` exceptions.

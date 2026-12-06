@@ -31,24 +31,43 @@ MODEL_DRIFT_RATIO_THRESHOLD = 1.50  # Rolling error > 1.5x validation RMSE toler
 CONTINUOUS_DRIFT_METRICS = ["temperature", "humidity", "aqi", "wind_speed", "uv_index"]
 
 
-def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
-    """Compares recent 7-day (168h) window against preceding 30-day (720h) seasonal reference."""
+def compute_data_drift_details(df: pd.DataFrame) -> tuple[float, float, str, list[dict]]:
+    """Compares recent 7d (168h) against preceding 30d (720h) baseline with KS stat, p-value & Mean/Median."""
     if len(df) < 200:
-        return 0.05, "temperature"
+        return 0.05, 0.90, "temperature", []
     ref_df = df.iloc[-888:-168] if len(df) > 888 else df.iloc[:-168]
     live_df = df.iloc[-168:]
     max_ks = 0.0
+    worst_p = 1.0
     worst_metric = "temperature"
+    breakdown = []
     for col in CONTINUOUS_DRIFT_METRICS:
         if col in df.columns:
             ref_s = ref_df[col].dropna()
             live_s = live_df[col].dropna()
             if len(ref_s) >= 5 and len(live_s) >= 5:
-                stat, _ = ks_2samp(ref_s, live_s)
+                stat, p_val = ks_2samp(ref_s, live_s)
+                stat_f = round(float(stat), 4)
+                p_f = float(p_val)
+                breakdown.append({
+                    "Metric": col.upper(),
+                    "KS Statistic": stat_f,
+                    "KS p-value": "< 1e-4" if p_f < 1e-4 else f"{p_f:.4f}",
+                    "7d Mean / Median": f"{live_s.mean():.2f} / {live_s.median():.2f}",
+                    "30d Mean / Median": f"{ref_s.mean():.2f} / {ref_s.median():.2f}",
+                    "Status": "⚠️ Breach (>0.65)" if stat_f > DATA_DRIFT_KS_THRESHOLD else "✅ Nominal",
+                })
                 if stat > max_ks:
                     max_ks = float(stat)
+                    worst_p = p_f
                     worst_metric = col
-    return round(max_ks, 4), worst_metric
+    return round(max_ks, 4), round(worst_p, 6), worst_metric, breakdown
+
+
+def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
+    """Compares recent 7-day (168h) window against preceding 30-day (720h) seasonal reference."""
+    max_ks, _, worst_metric, _ = compute_data_drift_details(df)
+    return max_ks, worst_metric
 
 
 def compute_model_drift(df: pd.DataFrame) -> float:
@@ -119,7 +138,9 @@ def _notify_team_on_drift(metric: str, drift_type: str, score: float, threshold:
 def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
     print(f"[{get_pkt_now().strftime('%H:%M:%S PKT')}] [Drift Agent] Checking Data & Model Drift...")
     data_drift_score = 0.08
+    data_drift_pvalue = 0.90
     worst_metric = "temperature"
+    drift_breakdown: list[dict] = []
     model_drift_score = 0.04
 
     if os.path.exists(FEATURE_STORE_CSV):
@@ -127,13 +148,13 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
         if state.get("simulate_drift_spike") and "temperature" in df.columns and len(df) >= 200:
             df_sim = df.copy()
             df_sim.loc[df_sim.index[-168:], "temperature"] = df_sim["temperature"].iloc[-168:] + 15.0
-            data_drift_score, worst_metric = compute_data_drift(df_sim)
+            data_drift_score, data_drift_pvalue, worst_metric, drift_breakdown = compute_data_drift_details(df_sim)
             model_drift_score = 1.85
         else:
-            data_drift_score, worst_metric = compute_data_drift(df)
+            data_drift_score, data_drift_pvalue, worst_metric, drift_breakdown = compute_data_drift_details(df)
             model_drift_score = compute_model_drift(df)
     elif state.get("simulate_drift_spike"):
-        data_drift_score, worst_metric, model_drift_score = 0.89, "temperature", 1.85
+        data_drift_score, data_drift_pvalue, worst_metric, model_drift_score = 0.89, 0.0, "temperature", 1.85
 
     data_drift_breach = data_drift_score > DATA_DRIFT_KS_THRESHOLD
     model_drift_breach = model_drift_score > MODEL_DRIFT_RATIO_THRESHOLD
@@ -170,6 +191,9 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
 
     return {
         "data_drift_score": data_drift_score,
+        "data_drift_pvalue": data_drift_pvalue,
+        "worst_drift_metric": worst_metric,
+        "drift_breakdown": drift_breakdown,
         "model_drift_score": model_drift_score,
         "drift_detected": drift_detected,
         "team_drift_alert": " | ".join(team_msgs),
@@ -177,6 +201,8 @@ def run_drift_agent(state: AgentWeatherState) -> AgentWeatherState:
             "agent": "DriftAgent",
             "timestamp_pkt": get_pkt_now().isoformat(),
             "data_drift_ks": data_drift_score,
+            "data_drift_p": data_drift_pvalue,
+            "worst_metric": worst_metric,
             "model_drift_ratio": model_drift_score,
             "drift_detected": drift_detected,
         }],

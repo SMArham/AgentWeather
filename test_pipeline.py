@@ -33,6 +33,7 @@ from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
 from copilot_agent import ask_agentweather_copilot
 from explainability import compute_shap_importance, compute_local_shap_explanation, compute_shap_full_bundle
+from eda import compute_summary_statistics, compute_correlation_matrix, compute_variance_tests
 
 
 def test_live_data_ingestion():
@@ -89,13 +90,15 @@ def test_champion_models_benchmark():
     assert os.path.exists(anchor_file), "Multi-horizon anchor bundle not found!"
     anchors = joblib.load(anchor_file)
     assert all(len(anchors.get(m, {})) == 5 for m in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation")), "Missing +1h/+3h/+6h/+12h/+18h anchors!"
+    assert all(anchors["temperature"][h].get("val_rmse") is not None and anchors["temperature"][h].get("test_rmse") is not None for h in (1, 3, 6, 12, 18)), "Missing calibrated horizon RMSE benchmarks!"
     report = joblib.load(report_file)
     for metric, d in report.items():
         champ_rmse = d["champion_scores"]["rmse"]
         naive_rmse = d["naive_baseline_scores"]["rmse"]
         assert champ_rmse <= naive_rmse, f"Model failed baseline on {metric}!"
         assert "all_families" in d and len(d["all_families"]) >= 3, f"Expected >= 3 model families for {metric}!"
-        print(f"  ✓ {metric.upper()}: {d['champion_model']} ({champ_rmse}) beats Naive ({naive_rmse}) by +{d['improvement_pct']}%")
+        assert "test_p_value" in d and "cal_68_pct" in d and "cal_95_pct" in d, f"Missing statistical significance or PI calibration for {metric}!"
+        print(f"  ✓ {metric.upper()}: {d['champion_model']} ({champ_rmse}) beats Naive ({naive_rmse}) by +{d['improvement_pct']}% | p={d['test_p_value']} | PI68/95={d['cal_68_pct']}%/{d['cal_95_pct']}%")
 
 
 def test_langgraph_and_pkt_timezone():
@@ -116,6 +119,7 @@ def test_langgraph_and_pkt_timezone():
     assert "km/h" not in state.get("weather_report", "").lower() and "m/s" in state.get("weather_report", "").lower(), "Wind units mismatch in report!"
     assert isinstance(state.get("drift_detected"), bool), "Drift detection boolean missing!"
     assert 0.0 <= state.get("data_drift_score", -1.0) <= 1.0, "Invalid KS drift score!"
+    assert "data_drift_pvalue" in state and len(state.get("drift_breakdown", [])) == 5, "Missing 5-metric KS p-value/median breakdown!"
     assert state.get("schema_verified") is True and int(state.get("feature_count", 0)) >= 20, "Training-serving schema parity failed!"
     assert "Multi-Horizon ML" in state.get("serving_source", ""), f"Multi-horizon ML trajectory not active: {state.get('serving_source')}"
     trace_agents = [entry.get("agent") for entry in state.get("agent_logs", [])]
@@ -192,6 +196,15 @@ def test_tiered_imputation_and_peak_validation():
     assert val_metrics["short_gap_hours_tested"] > 0 and val_metrics["medium_gap_hours_tested"] > 0
     assert val_metrics["peak_hours_tested"] > 0, "Expected high-AQI (>=140) peak hours in validation!"
     assert val_metrics["peak_near_alert_recall_pct"] >= 70.0, f"High-AQI peaks smoothed excessively: {val_metrics}"
+
+    # Verify statistical EDA diagnostics (Five-Number Summary + Skewness + Spearman + ANOVA/Kruskal p < 0.05)
+    summary_df = compute_summary_statistics(df)
+    for col_name in ("Q1 (25%)", "Median", "Q3 (75%)", "IQR", "Skewness", "Tail/Outlier %"):
+        assert col_name in summary_df.columns, f"Missing statistical column {col_name} in summary stats!"
+    sp_corr = compute_correlation_matrix(df, method="spearman")
+    assert sp_corr.shape == (6, 6) and abs(float(sp_corr.loc["temperature", "temperature"]) - 1.0) < 1e-6, "Spearman correlation check failed!"
+    vt_df = compute_variance_tests(df)
+    assert len(vt_df) == 6 and vt_df.loc[vt_df["Metric"] == "TEMPERATURE", "Cycles Verified (p < 0.05)"].iloc[0].startswith("✅"), f"Seasonal/diurnal ANOVA test failed: {vt_df}"
     print(
         f"  ✓ Tiered Imputation & Peak Validation passed! "
         f"1-3h Log-AQI RMSE={val_metrics['short_aqi_log_rmse']} (Linear={val_metrics['short_aqi_linear_rmse']}), "

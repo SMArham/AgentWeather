@@ -66,6 +66,7 @@ from eda import (
     get_eda_dataset,
     compute_summary_statistics,
     compute_correlation_matrix,
+    compute_variance_tests,
     compute_diurnal_profiles,
     compute_monthly_seasonality,
     get_monthly_boxplot_frame,
@@ -334,6 +335,12 @@ with tab_models:
                 c_s = d["champion_scores"]
                 n_s = d["naive_baseline_scores"]
                 t_s = d.get("test_scores", {})
+                p_val = d.get("test_p_value")
+                p_str = (
+                    ("✅ p < 1e-4" if p_val < 1e-4 else (f"✅ p={p_val:.4f}" if p_val < 0.05 else f"p={p_val:.3f}"))
+                    if p_val is not None else "-"
+                )
+                c68, c95 = d.get("cal_68_pct"), d.get("cal_95_pct")
                 rows.append({
                     "Metric": m.upper(),
                     "Champion Model": d["champion_model"],
@@ -342,18 +349,55 @@ with tab_models:
                     "Val R² (Champ / Naive)": f"{c_s['r2']} / {n_s['r2']}",
                     "Test RMSE / R²": f"{t_s.get('rmse', '-')} / {t_s.get('r2', '-')}",
                     "Improvement": f"+{d['improvement_pct']}%",
+                    "Test Significance": p_str,
+                    "PI Cov (68%/95%)": f"{c68}% / {c95}%" if c68 is not None and c95 is not None else "-",
                     "Excluded Imputed": d.get("excluded_imputed_targets", 0),
                     "Registry": "✅ Updated" if d.get("replaced_registry") else "🛡️ Retained",
                 })
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-            sel_m = st.selectbox("Inspect 3-Family Breakdown for Metric:", list(report.keys()))
+            sel_m = st.selectbox("Inspect 3-Family Breakdown & Horizon Progression for Metric:", list(report.keys()))
             if sel_m and "all_families" in report[sel_m]:
                 fam_map = dict(report[sel_m]["all_families"])
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
                 fam_df = pd.DataFrame(fam_map).T.reset_index()
                 fam_df.columns = ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²"]
                 st.dataframe(fam_df, width="stretch", hide_index=True)
+
+            anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
+            if sel_m and os.path.exists(anchor_file):
+                anchors = _load_training_report(anchor_file, os.path.getmtime(anchor_file))
+                m_anchors = anchors.get(sel_m, {})
+                h_rows = []
+                for h_step in sorted(m_anchors.keys()):
+                    b = m_anchors[h_step]
+                    n_tr = b.get("naive_test_rmse", 0.0)
+                    t_r = b.get("test_rmse", 0.0)
+                    gain = round(((n_tr - t_r) / n_tr) * 100.0, 1) if n_tr and n_tr > 0 else 0.0
+                    h_rows.append({
+                        "Horizon": f"+{h_step}h",
+                        "Model": "Causal RidgeCV Anchor",
+                        "Val RMSE": b.get("val_rmse", "-"),
+                        "Test RMSE": t_r if t_r else "-",
+                        "Naive Test RMSE": n_tr if n_tr else "-",
+                        "Test R²": b.get("test_r2", "-"),
+                        "Test Gain vs Naive": f"{gain:+.1f}%" if n_tr else "-",
+                    })
+                d_sel = report.get(sel_m, {})
+                t_sel = d_sel.get("test_scores", {})
+                nt_sel = d_sel.get("naive_test_scores", {})
+                h_rows.append({
+                    "Horizon": "+24h",
+                    "Model": f"Champion ({d_sel.get('champion_model', '-')})",
+                    "Val RMSE": d_sel.get("champion_scores", {}).get("rmse", "-"),
+                    "Test RMSE": t_sel.get("rmse", "-"),
+                    "Naive Test RMSE": nt_sel.get("rmse", "-"),
+                    "Test R²": t_sel.get("r2", "-"),
+                    "Test Gain vs Naive": f"+{d_sel.get('improvement_pct', 0.0)}% (Val)",
+                })
+                if len(h_rows) > 1:
+                    st.markdown(f"**⏱️ Multi-Horizon Forecast Error Decay ({sel_m.upper()}: +1h ➔ +24h)**")
+                    st.dataframe(pd.DataFrame(h_rows), width="stretch", hide_index=True)
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
     else:
@@ -365,11 +409,14 @@ with tab_xai:
         df_eda = _load_eda_dataset()
         e1, e2 = st.columns(2)
         with e1:
-            st.markdown("**1. Descriptive Statistics (All 6 Metrics)**")
+            st.markdown("**1. Five-Number Summary, IQR & Skewness (All 6 Metrics)**")
             st.dataframe(compute_summary_statistics(df_eda), width="stretch")
         with e2:
-            st.markdown("**2. Feature Correlation Matrix**")
-            st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
+            st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
+            corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
+            corr_mode = "spearman" if "Spearman" in corr_choice else "pearson"
+            st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda, method=corr_mode), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
+            st.caption("Note: Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
 
         dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
         d_left, d_right = st.columns(2)
@@ -532,6 +579,9 @@ with tab_xai:
         with acf_right:
             st.dataframe(acf_df, width="stretch", hide_index=True)
 
+        st.markdown("**5d. Seasonal & Diurnal Hypothesis Tests (One-Way ANOVA F & Kruskal-Wallis H)**")
+        st.dataframe(compute_variance_tests(df_eda), width="stretch", hide_index=True)
+
         st.divider()
         st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")
         val_imp = _load_imputation_validation(df_eda)
@@ -585,11 +635,18 @@ with tab_obs:
     try:
         st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")
         d1, d2, d3 = st.columns(3)
-        d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", "Threshold: < 0.65")
+        ks_p = state.get("data_drift_pvalue")
+        ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Threshold: < 0.65"
+        worst_d = str(state.get("worst_drift_metric", "")).upper()
+        d1_delta = f"Worst: {worst_d} ({ks_p_str}) | Limit < 0.65" if worst_d else "Threshold: < 0.65"
+        d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", d1_delta)
         d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
         d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
         if state.get("team_drift_alert"):
             st.error(f"📣 **Team Alert Dispatched:** {state['team_drift_alert']}")
+        if state.get("drift_breakdown"):
+            st.markdown("**5-Metric KS Statistical Surveillance (7d Live vs 30d Baseline)**")
+            st.dataframe(pd.DataFrame(state["drift_breakdown"]), width="stretch", hide_index=True)
 
         if "sim_feedback" in st.session_state:
             st.info(st.session_state.pop("sim_feedback"))
