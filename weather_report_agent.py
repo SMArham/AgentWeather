@@ -4,12 +4,13 @@ via LangChain ChatPromptTemplate + Pydantic Structured Output + Compliance Criti
 with deterministic fallback and complete audit logging.
 """
 import importlib
+import os
 import time
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
 from state import AgentWeatherState
 import utils as _utils
-from utils import log_agent_call, get_pkt_now, get_secret, sanitize_error
+from utils import CACHE_DIR, log_agent_call, get_pkt_now, get_secret, sanitize_error
 
 
 class WeatherReportSchema(BaseModel):
@@ -166,6 +167,15 @@ def run_weather_report_agent(state: AgentWeatherState) -> dict:
         log_agent_call("WeatherReportAgent", f"Fallback template briefing for {city}", report_text, time.time() - t0, status="SUCCESS")
 
     quality_score = _score_report_compliance(report_text, alerts)
+    if not state.get("simulate_llm_failure") and report_text.strip():
+        try:
+            cache_rep_md = os.path.join(CACHE_DIR, "latest_weather_report.md")
+            tmp_md = f"{cache_rep_md}.tmp.{os.getpid()}"
+            with open(tmp_md, "w", encoding="utf-8") as f:
+                f.write(report_text)
+            os.replace(tmp_md, cache_rep_md)
+        except Exception:
+            pass
     return {
         "weather_report": report_text,
         "report_quality_score": quality_score,

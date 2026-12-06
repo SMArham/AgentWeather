@@ -10,13 +10,51 @@ Features:
 - EDA across all 6 metrics + Global & Local SHAP Explainability
 - Data Drift, Model Drift, Agent Call Logs & Failure Log Observability
 """
+import importlib
 import os
+import sys
 import time
 import joblib
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
+
+
+def _sync_hot_reloaded_modules() -> bool:
+    """Reloads modified local modules in dependency order across Streamlit Cloud git-pull hot reloads."""
+    ordered_mods = (
+        "utils", "state", "models_zoo",
+        "feature_pipeline", "eda", "explainability", "training_pipeline",
+        "forecast_agent", "alert_agent", "weather_report_agent", "drift_agent", "copilot_agent",
+        "graph",
+    )
+    app_dir = os.path.dirname(os.path.abspath(__file__))
+    mtimes = getattr(sys, "_agentweather_mtimes", None)
+    if mtimes is None:
+        mtimes = {}
+        setattr(sys, "_agentweather_mtimes", mtimes)
+
+    any_reloaded = False
+    for mod_name in ordered_mods:
+        mod_path = os.path.join(app_dir, f"{mod_name}.py")
+        if not os.path.exists(mod_path):
+            continue
+        cur_mtime = os.path.getmtime(mod_path)
+        prev_mtime = mtimes.get(mod_name)
+        mod_obj = sys.modules.get(mod_name)
+        if mod_obj is not None and (any_reloaded or prev_mtime is None or cur_mtime > prev_mtime + 1e-6):
+            try:
+                importlib.reload(mod_obj)
+                any_reloaded = True
+            except Exception:
+                pass
+        mtimes[mod_name] = cur_mtime
+    return any_reloaded
+
+
+_HOT_RELOADED = _sync_hot_reloaded_modules()
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import run_weather_report_agent
@@ -85,6 +123,10 @@ def _load_imputation_validation(df_eda: pd.DataFrame):
 def _get_shared_agent_state(city: str) -> dict:
     """Shares live LangGraph output across visitors for 30 minutes so every browser opens instantaneously."""
     return dict(run_agentweather_graph(city))
+
+
+if _HOT_RELOADED:
+    st.cache_data.clear()
 
 
 def _allow_action(action_key: str, cooldown_sec: int = 15, max_per_session: int = 12) -> tuple[bool, str]:
@@ -425,13 +467,58 @@ with tab_xai:
                     fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(255,255,255,0.4)")
                     st.plotly_chart(fig_dep, width="stretch")
 
+        _METRIC_COLORS = {
+            "temperature": "#38bdf8",
+            "humidity": "#a78bfa",
+            "aqi": "#f59e0b",
+            "uv_index": "#ef4444",
+            "wind_speed": "#14b8a6",
+            "precipitation": "#60a5fa",
+        }
+        _METRIC_LABELS = {
+            "temperature": "Temp (°C)",
+            "humidity": "Humidity (%)",
+            "aqi": "US AQI",
+            "uv_index": "UV Index",
+            "wind_speed": "Wind (m/s)",
+            "precipitation": "Precip (mm)",
+        }
+
+        def _plot_6metric_grid(df_grid: pd.DataFrame, x_title: str, chart_title: str) -> go.Figure:
+            cols = [c for c in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation") if c in df_grid.columns]
+            fig = make_subplots(
+                rows=2,
+                cols=3,
+                subplot_titles=[_METRIC_LABELS.get(c, c) for c in cols],
+                horizontal_spacing=0.08,
+                vertical_spacing=0.18,
+            )
+            for idx, col in enumerate(cols):
+                r, c = (idx // 3) + 1, (idx % 3) + 1
+                fig.add_trace(
+                    go.Scatter(
+                        x=df_grid.index,
+                        y=df_grid[col],
+                        mode="lines+markers",
+                        name=_METRIC_LABELS.get(col, col),
+                        line=dict(color=_METRIC_COLORS.get(col, "#38bdf8"), width=2.2),
+                        marker=dict(size=4),
+                        showlegend=False,
+                    ),
+                    row=r,
+                    col=c,
+                )
+            fig.update_xaxes(title_text=x_title, row=2)
+            fig.update_layout(title=chart_title, height=430, margin=dict(t=55, b=30, l=35, r=20))
+            return fig
+
         e3, e4 = st.columns(2)
         with e3:
-            st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics)**")
-            st.line_chart(compute_diurnal_profiles(df_eda))
+            st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics, Native Units)**")
+            st.plotly_chart(_plot_6metric_grid(compute_diurnal_profiles(df_eda), "NY Hour (0-23)", "NY Diurnal Cycle Across 6 Metrics"), width="stretch")
         with e4:
-            st.markdown("**5b. 12-Month Seasonal Profiles (New York)**")
-            st.line_chart(compute_monthly_seasonality(df_eda))
+            st.markdown("**5b. 12-Month Seasonal Profiles (New York, Native Units)**")
+            st.plotly_chart(_plot_6metric_grid(compute_monthly_seasonality(df_eda), "Month (1-12)", "12-Month Seasonality Across 6 Metrics"), width="stretch")
 
         st.markdown("**5c. Temporal Autocorrelation (ACF) Across Forecast Lags**")
         acf_df = compute_autocorrelation_profile(df_eda)

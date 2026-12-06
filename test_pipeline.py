@@ -88,7 +88,7 @@ def test_champion_models_benchmark():
     anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
     assert os.path.exists(anchor_file), "Multi-horizon anchor bundle not found!"
     anchors = joblib.load(anchor_file)
-    assert all(len(anchors.get(m, {})) == 4 for m in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation")), "Missing +1h/+3h/+6h/+12h anchors!"
+    assert all(len(anchors.get(m, {})) == 5 for m in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation")), "Missing +1h/+3h/+6h/+12h/+18h anchors!"
     report = joblib.load(report_file)
     for metric, d in report.items():
         champ_rmse = d["champion_scores"]["rmse"]
@@ -123,7 +123,7 @@ def test_langgraph_and_pkt_timezone():
 
     # Test conditional routing in hourly-schedule mode when no alerts exist
     hourly_state = run_agentweather_graph(TARGET_CITY, force_report=False)
-    assert hourly_state.get("weather_report"), "Conditional route failed to provide a weather report!"
+    assert hourly_state.get("weather_report") and len(hourly_state["weather_report"]) >= 120, "Conditional route returned missing/truncated report!"
 
     # Test deterministic report fallback directly
     fb = _deterministic_report(TARGET_CITY, state["forecast"], [])
@@ -140,7 +140,7 @@ def test_hazard_alerts_and_shap_edge_cases():
     alerts = _rule_based_alerts(extreme_forecast, attach_shap=True)
     assert len(alerts) >= 6, f"Expected alerts across all 6 metrics, got {len(alerts)}"
     assert any(a.get("drivers") for a in alerts), "SHAP drivers missing from hazard alerts!"
-    for shap_metric in ("temperature", "wind_speed", "uv_index"):
+    for shap_metric in ("temperature", "wind_speed", "uv_index", "precipitation"):
         g_shap = compute_shap_importance(shap_metric)
         l_shap = compute_local_shap_explanation(shap_metric)
         bundle = compute_shap_full_bundle(shap_metric, sample_size=30)

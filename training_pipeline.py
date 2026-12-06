@@ -30,7 +30,7 @@ REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
 ANCHOR_FILE = os.path.join(MODEL_DIR, "horizon_anchors.joblib")
 
 TARGET_METRICS = ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"]
-INTERMEDIATE_HORIZONS = (1, 3, 6, 12)
+INTERMEDIATE_HORIZONS = (1, 3, 6, 12, 18)
 MIN_IMPROVEMENT_FACTOR = 0.995  # Require >=0.5% RMSE gain over cloud incumbent to protect 100-model MR quota
 
 
@@ -80,10 +80,22 @@ def evaluate_metrics(y_true, y_pred):
 
 def run_training_pipeline(city: str = "New York"):
     """Executes 3-family model tournament per metric and updates Model Registry safely."""
+    from datetime import timezone
     print(f"[{get_pkt_now().strftime('%Y-%m-%d %H:%M:%S PKT')}] Starting 3-Family Model Training Pipeline...")
     df = None
+    if os.path.exists(FEATURE_STORE_CSV):
+        try:
+            df_tmp = pd.read_csv(FEATURE_STORE_CSV)
+            latest_ts = pd.to_datetime(df_tmp["timestamp"], format="ISO8601", utc=True).max()
+            now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            if len(df_tmp) >= 17000 and pd.notna(latest_ts) and (now_utc - latest_ts).total_seconds() <= 7200 and ("city" not in df_tmp.columns or (df_tmp["city"] == city).any()):
+                df = df_tmp
+                print(f"Using fresh local Feature Store cache ({len(df)} clean hourly rows, latest UTC {latest_ts.strftime('%Y-%m-%d %H:00')}).")
+        except Exception:
+            df = None
+
     project = get_hopsworks_project()
-    if project:
+    if df is None and project:
         try:
             fs = project.get_feature_store()
             fg = fs.get_feature_group(name=HOPSWORKS_FG_NAME, version=HOPSWORKS_FG_VERSION)
@@ -97,22 +109,8 @@ def run_training_pipeline(city: str = "New York"):
             print(f"[Hopsworks Read Note v{HOPSWORKS_FG_VERSION}] {e}. Falling back to clean Feature Store cache / Open-Meteo.")
 
     if df is None:
-        from datetime import datetime, timezone
-        need_refresh = not os.path.exists(FEATURE_STORE_CSV)
-        if not need_refresh:
-            try:
-                df_tmp = pd.read_csv(FEATURE_STORE_CSV)
-                latest_ts = pd.to_datetime(df_tmp["timestamp"], format="ISO8601", utc=True).max()
-                now_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-                if len(df_tmp) < 17000 or pd.isna(latest_ts) or (now_utc - latest_ts).total_seconds() > 7200:
-                    need_refresh = True
-                else:
-                    df = df_tmp
-            except Exception:
-                need_refresh = True
-        if need_refresh:
-            from feature_pipeline import run_feature_pipeline
-            df = run_feature_pipeline(city)
+        from feature_pipeline import run_feature_pipeline
+        df = run_feature_pipeline(city)
 
     df["timestamp"] = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.floor("h")
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
@@ -316,7 +314,7 @@ def run_training_pipeline(city: str = "New York"):
     joblib.dump(tournament_results, REPORT_FILE)
     horizon_anchors = _train_horizon_anchors(df, df_ts, features)
     joblib.dump(horizon_anchors, ANCHOR_FILE, compress=3)
-    print(f"Saved multi-horizon ML trajectory anchors (+1h/+3h/+6h/+12h) across {len(horizon_anchors)} metrics.")
+    print(f"Saved multi-horizon ML trajectory anchors (+1h/+3h/+6h/+12h/+18h) across {len(horizon_anchors)} metrics.")
     if project:
         try:
             mr = project.get_model_registry()

@@ -4,6 +4,7 @@ Connects Forecast -> Alert -> [Conditional: Weather Report] -> Drift in one Stat
 with shared state persisted via Forecast Ledger.
 Routes Weather Report Agent on daily schedule or whenever new hazard alerts trigger.
 """
+import os
 import sys
 from typing import Literal
 from langgraph.graph import StateGraph, END
@@ -17,6 +18,7 @@ from utils import (
     read_merged_ledger_records,
     flush_hopsworks_logs,
     get_pkt_now,
+    CACHE_DIR,
     FORECAST_LEDGER_FILE,
     AGENT_CALL_LOG_FILE,
     DRIFT_LOG_FILE,
@@ -39,13 +41,17 @@ def _route_after_alert(state: AgentWeatherState) -> Literal["weather_report_agen
 
 
 def _carry_forward_report(state: AgentWeatherState) -> dict:
-    """Reuses today's latest WeatherReportAgent briefing when no new alert requires an extra LLM call."""
-    recent_calls = read_ledger_records(AGENT_CALL_LOG_FILE, limit=15)
+    """Reuses today's full cached WeatherReportAgent briefing when no new alert requires an extra LLM call."""
+    cache_rep_md = os.path.join(CACHE_DIR, "latest_weather_report.md")
     latest_rep = ""
-    for rec in reversed(recent_calls):
-        if rec.get("agent") == "WeatherReportAgent":
-            latest_rep = rec.get("response", "")
-            break
+    if os.path.exists(cache_rep_md):
+        try:
+            with open(cache_rep_md, "r", encoding="utf-8") as f:
+                candidate = f.read().strip()
+            if len(candidate) >= 120:
+                latest_rep = candidate
+        except Exception:
+            pass
     if not latest_rep:
         return run_weather_report_agent(state)
     return {

@@ -8,9 +8,6 @@ Computes both Global (mean |SHAP|) and Local (signed single-prediction SHAP) att
 """
 import os
 import joblib
-import shap
-import torch
-import torch.nn as nn
 import numpy as np
 import pandas as pd
 from utils import CACHE_DIR, hydrate_cache_from_bootstrap
@@ -18,17 +15,6 @@ from utils import CACHE_DIR, hydrate_cache_from_bootstrap
 MODEL_DIR = os.path.join(CACHE_DIR, "models")
 FEATURE_STORE_CSV = os.path.join(CACHE_DIR, "feature_store_cache.csv")
 REPORT_FILE = os.path.join(CACHE_DIR, "training_report.joblib")
-
-
-class _LSTMShapWrapper(nn.Module):
-    """Ensures 2D (batch, 1) output tensor for shap.GradientExplainer."""
-
-    def __init__(self, net: nn.Module):
-        super().__init__()
-        self.net = net
-
-    def forward(self, x):
-        return self.net(x).unsqueeze(-1)
 
 
 def _sample_with_latest(df: pd.DataFrame, features: list, sample_size: int) -> pd.DataFrame:
@@ -53,6 +39,7 @@ def _get_shap_values(metric: str, sample_size: int = 80):
     model = joblib.load(model_path)
     features = report[metric]["features_used"]
     df = pd.read_csv(FEATURE_STORE_CSV)
+    import shap
 
     try:
         # 1. Tree-based champion (e.g. RandomForest)
@@ -81,6 +68,19 @@ def _get_shap_values(metric: str, sample_size: int = 80):
 
         # 3. Sequence PyTorch LSTM -> GradientExplainer over (batch, seq_len, F)
         if hasattr(model, "net_") and model.net_ is not None and hasattr(model, "build_sequences"):
+            import torch
+            import torch.nn as nn
+
+            class _LSTMShapWrapper(nn.Module):
+                """Ensures 2D (batch, 1) output tensor for shap.GradientExplainer."""
+
+                def __init__(self, net: nn.Module):
+                    super().__init__()
+                    self.net = net
+
+                def forward(self, x):
+                    return self.net(x).unsqueeze(-1)
+
             seq_len = getattr(model, "seq_len", 12)
             eval_df = df[features].fillna(0.0).tail(sample_size + seq_len)
             X_eval_scaled = model.scaler_.transform(eval_df.to_numpy(dtype=np.float32)).astype(np.float32)

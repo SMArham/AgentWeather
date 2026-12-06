@@ -31,7 +31,7 @@ NY_TZ = ZoneInfo("America/New_York")
 
 
 def _compute_anchor_predictions(latest_row: pd.Series) -> dict:
-    """Predicts intermediate +1h, +3h, +6h, +12h horizons using trained multi-horizon RidgeCV anchors."""
+    """Predicts intermediate +1h, +3h, +6h, +12h, +18h horizons using trained multi-horizon RidgeCV anchors."""
     if not os.path.exists(ANCHOR_FILE):
         return {}
     try:
@@ -56,7 +56,7 @@ def _compute_anchor_predictions(latest_row: pd.Series) -> dict:
 
 
 def _pchip_curve_from_anchors(t0_val: float, t24_val: float, m_anchors: dict | None, hours: list[int]) -> list[float]:
-    """Constructs a shape-preserving PCHIP curve through ML horizons [0, +1, +3, +6, +12, +24]."""
+    """Constructs a shape-preserving PCHIP curve through ML horizons [0, +1, +3, +6, +12, +18, +24]."""
     if not m_anchors:
         return []
     pts = [(0, float(t0_val))]
@@ -260,7 +260,7 @@ def run_forecast_agent(state: AgentWeatherState) -> AgentWeatherState:
     forecasts["rain_probability"] = min(98.0, max(5.0, round((precip_val * 35.0) + max(0.0, hum_val - 65.0) * 0.8, 0)))
 
     anchor_preds = _compute_anchor_predictions(latest_row)
-    trajectory_mode = "Multi-Horizon ML (+1h/+3h/+6h/+12h/+24h PCHIP)" if anchor_preds else "NY Diurnal Anchor Interpolation"
+    trajectory_mode = "Multi-Horizon ML (+1h/+3h/+6h/+12h/+18h/+24h PCHIP)" if anchor_preds else "NY Diurnal Anchor Interpolation"
     df_trajectory = generate_24h_trajectory(
         latest_row, forecasts, uncertainty=uncertainty, anchor_predictions=anchor_preds
     )

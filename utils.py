@@ -133,9 +133,12 @@ def hydrate_cache_from_bootstrap(include_models: bool = True) -> None:
                 os.makedirs(cache_models_dir, exist_ok=True)
                 for fn in os.listdir(boot_models_dir):
                     if fn.endswith(".joblib"):
+                        src_m = os.path.join(boot_models_dir, fn)
                         dst_m = os.path.join(cache_models_dir, fn)
-                        if not os.path.exists(dst_m):
-                            _atomic_copy(os.path.join(boot_models_dir, fn), dst_m)
+                        if not os.path.exists(dst_m) or (
+                            fn == "horizon_anchors.joblib" and os.path.getmtime(src_m) > os.path.getmtime(dst_m) + 1.0
+                        ):
+                            _atomic_copy(src_m, dst_m)
 
 _HOPSWORKS_PROJECT_CACHE = None
 _HOPSWORKS_LOGIN_FAILED_AT = 0.0
@@ -148,16 +151,23 @@ _HOPSWORKS_LOG_CACHE: Dict[str, Any] = {"timestamp": 0.0, "records": []}
 
 
 def safe_fg_read(fg, timeout_sec: float = 25.0) -> Optional[pd.DataFrame]:
-    """Reads a Hopsworks Feature Group with a hard timeout to prevent 15-minute Arrow Flight hangs."""
-    import concurrent.futures
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = ex.submit(fg.read)
-    try:
-        return future.result(timeout=timeout_sec)
-    except Exception:
-        return None
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+    """Reads a Hopsworks Feature Group with a hard timeout using a daemon thread so stalled Arrow Flight never blocks exit."""
+    result: Dict[str, Any] = {"df": None}
+    done = threading.Event()
+
+    def _reader() -> None:
+        try:
+            result["df"] = fg.read()
+        except Exception:
+            result["df"] = None
+        finally:
+            done.set()
+
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    if done.wait(timeout=timeout_sec):
+        return result["df"]
+    return None
 
 
 def get_hopsworks_project():
@@ -400,7 +410,8 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
             if res.status_code == 200:
                 d = res.json()
                 om_live = fetch_open_meteo_live(city)
-                live_uv = om_live["uv_index"] if om_live else max(0.0, round(8.0 * max(0.0, math.sin((get_pkt_now().hour - 6) * math.pi / 12)), 1))
+                ny_hour = datetime.now(ZoneInfo("America/New_York")).hour
+                live_uv = om_live["uv_index"] if om_live else max(0.0, round(8.0 * max(0.0, math.sin((ny_hour - 6) * math.pi / 12)), 1))
                 return {
                     "source": "OpenWeather_Live",
                     "temperature": float(d["main"]["temp"]),
@@ -421,8 +432,8 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
         return live_open_meteo
 
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    hour = now.hour
-    temp = 27.0 + 6.0 * math.sin((hour - 9) * math.pi / 12) + random.uniform(-0.8, 0.8)
+    hour = now.astimezone(ZoneInfo("America/New_York")).hour
+    temp = 12.0 + 5.0 * math.sin((hour - 9) * math.pi / 12) + random.uniform(-0.8, 0.8)
     hum = max(35.0, min(90.0, 70.0 - (temp - 24.0) * 2.5 + random.uniform(-2, 2)))
     wind_spd = round(random.gauss(5.2, 1.2), 1)
     wind_deg = round(random.uniform(210, 270), 1) # Southwest sea breeze
@@ -468,8 +479,8 @@ def fetch_raw_aqicn(city: str = "New York", api_token: Optional[str] = None) -> 
         }
 
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-    hour = now.hour
-    base_aqi = 125.0 + 25.0 * math.sin((hour - 8) * math.pi / 8) + random.gauss(0, 10)
+    hour = now.astimezone(ZoneInfo("America/New_York")).hour
+    base_aqi = 55.0 + 18.0 * math.sin((hour - 8) * math.pi / 8) + random.gauss(0, 6)
     return {
         "source": "AQICN_Simulated",
         "aqi": max(30.0, min(350.0, round(base_aqi, 1))),
