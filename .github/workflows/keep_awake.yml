@@ -4,14 +4,22 @@ on:
   schedule:
     - cron: '0 */4 * * *'  # Every 4 hours (well under Streamlit Cloud's 12h hibernation timeout)
   workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/keep_awake.yml'
+
+concurrency:
+  group: agentweather-keep-awake
+  cancel-in-progress: true
 
 jobs:
   keep-awake:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -19,7 +27,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install playwright
-          playwright install chromium
+          playwright install --with-deps chromium || playwright install chromium
 
       - name: Wake & Warm AgentWeather Dashboard
         run: |
@@ -29,51 +37,121 @@ jobs:
 
           URL = "https://agentweather1001.streamlit.app/"
 
-          def find_in_frames(page, selector):
+          def count_in_frames(page, selector):
+              total = 0
+              for frame in page.frames:
+                  try:
+                      total += frame.locator(selector).count()
+                  except Exception:
+                      pass
+              return total
+
+          def find_visible_in_frames(page, selector):
               for frame in page.frames:
                   try:
                       loc = frame.locator(selector)
-                      if loc.count() > 0:
+                      if loc.count() > 0 and loc.first.is_visible():
                           return loc.first
                   except Exception:
                       pass
               return None
 
+          def get_exception_text(page):
+              for frame in page.frames:
+                  try:
+                      loc = frame.locator('[data-testid="stException"]')
+                      if loc.count() > 0:
+                          txt = (loc.first.inner_text() or "").strip()
+                          return txt[:400] if txt else "Unknown Streamlit stException"
+                  except Exception:
+                      pass
+              return ""
+
           with sync_playwright() as p:
-              browser = p.chromium.launch(headless=True)
+              browser = p.chromium.launch(
+                  headless=True,
+                  args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+              )
               context = browser.new_context(viewport={"width": 1440, "height": 900})
               page = context.new_page()
-              page.goto(URL, wait_until="domcontentloaded", timeout=60000)
 
-              deadline = time.time() + 180
-              woke_clicked = False
               rendered = False
+              last_error = ""
 
-              while time.time() < deadline:
-                  wake_btn = find_in_frames(page, 'button:has-text("Yes, get this app back up")')
-                  if wake_btn is not None and not woke_clicked:
-                      try:
-                          if wake_btn.is_visible():
+              for attempt in (1, 2):
+                  print(f"[Attempt {attempt}/2] Opening {URL}...")
+                  try:
+                      resp = page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+                      status = resp.status if resp else None
+                      print(f"HTTP status: {status}")
+                      if status is not None and status >= 500:
+                          last_error = f"HTTP {status} from Streamlit Cloud"
+                          page.wait_for_timeout(10000)
+                          continue
+                  except Exception as nav_err:
+                      last_error = f"Navigation error: {nav_err}"
+                      print(last_error)
+                      page.wait_for_timeout(8000)
+                      continue
+
+                  deadline = time.time() + 180
+                  last_wake_click = 0.0
+                  first_exc_seen = None
+                  last_exc_text = ""
+
+                  while time.time() < deadline:
+                      wake_btn = find_visible_in_frames(page, 'button:has-text("Yes, get this app back up")')
+                      if wake_btn is not None and (time.time() - last_wake_click) >= 15.0:
+                          try:
                               print("App is sleeping — clicking wake-up button...")
-                              wake_btn.click()
-                              woke_clicked = True
-                      except Exception:
-                          pass
+                              wake_btn.click(timeout=5000)
+                              last_wake_click = time.time()
+                          except Exception as wake_err:
+                              print(f"Wake click retry note: {wake_err}")
 
-                  metric_loc = find_in_frames(page, '[data-testid="stMetric"]')
-                  tab_loc = find_in_frames(page, '[role="tab"]')
-                  if metric_loc is not None and tab_loc is not None:
-                      print("Dashboard rendered cleanly (metrics and tabs visible)!")
-                      rendered = True
+                      exc_text = get_exception_text(page)
+                      metric_count = count_in_frames(page, '[data-testid="stMetric"]')
+                      tab_count = count_in_frames(page, '[role="tab"]')
+
+                      if metric_count >= 6 and tab_count >= 4 and not exc_text:
+                          # Warm Tab 2 and Tab 3 and confirm zero exceptions across tabs
+                          for tab_idx in (1, 2):
+                              tabs = find_visible_in_frames(page, f'[role="tab"] >> nth={tab_idx}')
+                              if tabs is not None:
+                                  try:
+                                      tabs.click(timeout=5000)
+                                      page.wait_for_timeout(2000)
+                                  except Exception:
+                                      pass
+                          post_exc = get_exception_text(page)
+                          if not post_exc:
+                              print(f"Dashboard rendered cleanly ({metric_count} KPIs, {tab_count} tabs, 0 exceptions)!")
+                              rendered = True
+                              break
+                          exc_text = post_exc
+
+                      if exc_text:
+                          last_exc_text = exc_text
+                          if first_exc_seen is None:
+                              first_exc_seen = time.time()
+                              print(f"Transient stException seen (waiting 20s grace for hot-reload): {exc_text[:200]}")
+                          elif (time.time() - first_exc_seen) >= 20.0:
+                              last_error = f"Persistent Streamlit exception: {exc_text}"
+                              break
+                      else:
+                          first_exc_seen = None
+
+                      page.wait_for_timeout(3000)
+
+                  if rendered:
                       break
-
-                  exc_loc = find_in_frames(page, '[data-testid="stException"]')
-                  if exc_loc is not None:
-                      raise RuntimeError(f"Streamlit exception detected: {exc_loc.inner_text()[:400]}")
-
-                  page.wait_for_timeout(3000)
+                  if not last_error:
+                      last_error = last_exc_text or "Dashboard did not finish rendering within 180s"
+                  if attempt == 1:
+                      print(f"Attempt 1 incomplete ({last_error}); waiting 10s before reload retry...")
+                      page.wait_for_timeout(10000)
 
               browser.close()
               if not rendered:
-                  raise RuntimeError("Dashboard did not finish rendering within 180s.")
+                  raise RuntimeError(last_error or "Dashboard keep-awake failed after 2 attempts.")
           EOF

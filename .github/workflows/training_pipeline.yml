@@ -16,16 +16,16 @@ jobs:
       TZ: Asia/Karachi
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
 
       - name: Restore Feature Store & Champion Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: cache
           key: agentweather-v5-${{ github.workflow }}-${{ github.run_id }}
@@ -37,7 +37,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run 3-Family Model Training & Registry Update
+      - name: Run 4-Family Model Training & Registry Update
         env:
           OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           AQICN_API_TOKEN: ${{ secrets.AQICN_API_TOKEN }}
