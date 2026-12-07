@@ -123,6 +123,23 @@ def test_langgraph_and_pkt_timezone():
     ny_day_uvs = [r["uv_index"] for r in traj if 10 <= int(r["ny_local_time"][:2]) <= 14]
     ny_night_uvs = [r["uv_index"] for r in traj if int(r["ny_local_time"][:2]) in (0, 1, 2, 3, 22, 23)]
     assert (not ny_day_uvs or max(ny_day_uvs) > 0.0) and all(u == 0.0 for u in ny_night_uvs), f"NY solar cycle inverted: day={ny_day_uvs}, night={ny_night_uvs}"
+
+    # Verify offline stale-cache lag alignment (00:00 EST row served 8h later at 08:00 EST still peaks at noon)
+    from datetime import timedelta
+    from unittest.mock import patch
+    from zoneinfo import ZoneInfo
+    import forecast_agent as _fa
+    df_cache = pd.read_csv(os.path.join(CACHE_DIR, "feature_store_cache.csv")).tail(24)
+    ny_h = pd.to_datetime(df_cache["timestamp"], format="ISO8601", utc=True).dt.tz_convert(ZoneInfo("America/New_York")).dt.hour
+    midnight_rows = df_cache[ny_h == 0]
+    if not midnight_rows.empty:
+        mid_row = midnight_rows.iloc[-1]
+        ap_m, ar_m = _fa._compute_anchor_predictions(mid_row)
+        lagged_now = (pd.to_datetime(mid_row["timestamp"], format="ISO8601", utc=True) + timedelta(hours=8)).astimezone(ZoneInfo("Asia/Karachi"))
+        with patch.object(_fa, "get_pkt_now", return_value=lagged_now):
+            lag_traj = _fa.generate_24h_trajectory(mid_row, {"temperature": float(mid_row["temperature"]), "humidity": float(mid_row["humidity"]), "aqi": float(mid_row["aqi"]), "uv_index": 0.0, "wind_speed": float(mid_row["wind_speed"]), "precipitation": 0.0}, {"temperature": 3.2, "aqi": 18.0}, ap_m, ar_m).to_dict(orient="records")
+        lag_day_uvs = [r["uv_index"] for r in lag_traj if 10 <= int(r["ny_local_time"][:2]) <= 14]
+        assert lag_day_uvs and max(lag_day_uvs) > 0.0, f"Stale-cache UV lag inversion: {lag_day_uvs}"
     assert "PKT" in state.get("weather_report", ""), "Weather report missing PKT label!"
     assert int(state.get("report_quality_score", 0)) >= 80, f"Low compliance critic score: {state.get('report_quality_score')}"
     assert "km/h" not in state.get("weather_report", "").lower() and "m/s" in state.get("weather_report", "").lower(), "Wind units mismatch in report!"

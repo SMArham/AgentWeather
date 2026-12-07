@@ -50,6 +50,16 @@ def _compute_anchor_predictions(latest_row: pd.Series) -> tuple[dict, dict]:
                 X_one = pd.DataFrame([latest_row]).reindex(columns=feats, fill_value=0.0).fillna(0.0)
                 val = float(bundle["model"].predict(X_one)[0])
                 if np.isfinite(val):
+                    if metric == "aqi":
+                        val = max(10.0, min(500.0, val))
+                    elif metric == "humidity":
+                        val = max(10.0, min(100.0, val))
+                    elif metric == "uv_index":
+                        val = max(0.0, min(14.0, val))
+                    elif metric == "precipitation":
+                        val = max(0.0, val)
+                    elif metric == "wind_speed":
+                        val = max(0.5, val)
                     m_preds[int(h)] = val
                 if bundle.get("val_rmse") is not None:
                     m_rmses[int(h)] = float(bundle["val_rmse"])
@@ -122,12 +132,23 @@ def generate_24h_trajectory(
     }
 
     hours_grid = list(range(1, 25))
+    # Align +1h..+24h anchor curve with current wall-clock hour when cached latest_row lags now (offline/CI)
+    now_utc_hour = now_pkt.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    lag_hours = 0
+    if "timestamp" in latest_row and pd.notna(latest_row["timestamp"]):
+        try:
+            row_ts = pd.to_datetime(latest_row["timestamp"], format="ISO8601", utc=True).floor("h")
+            lag_hours = max(0, int(round((now_utc_hour - row_ts).total_seconds() / 3600.0)))
+        except Exception:
+            lag_hours = 0
+    curve_hours = [((h + lag_hours - 1) % 24) + 1 for h in hours_grid]
+
     temp_bands = _interpolate_horizon_band(anchor_rmses.get("temperature"), temp_rmse, hours_grid)
     aqi_bands = _interpolate_horizon_band(anchor_rmses.get("aqi"), aqi_rmse, hours_grid)
     ml_curves = {}
     for m in TARGET_METRICS:
         if m in anchor_predictions and len(anchor_predictions[m]) >= 2:
-            ml_curves[m] = _pchip_curve_from_anchors(t0[m], scalar_forecasts.get(m, t0[m]), anchor_predictions[m], hours_grid)
+            ml_curves[m] = _pchip_curve_from_anchors(t0[m], scalar_forecasts.get(m, t0[m]), anchor_predictions[m], curve_hours)
 
     for idx_h, h in enumerate(hours_grid):
         w = h / 24.0
