@@ -3,7 +3,7 @@ Comprehensive End-to-End Verification & Corner-Case Test Suite for AgentWeather 
 Verifies:
 1. Live Ingestion (OpenWeather, AQICN, Open-Meteo)
 2. Feature Store CRUD (Create, Read, Update/Upsert, Delete/Purge non-target rows, 0 NaNs)
-3. 3-Family Model Tournament vs 24h Naive Baseline (Validation + Out-of-Sample Test)
+3. 4-Family Model Tournament vs 24h Naive Baseline (Validation + Out-of-Sample Test)
 4. LangGraph StateGraph + Groq LLM + Fallback + PKT Timezone Sync
 5. 6-Metric Hazard Alerts & Global/Local SHAP Explainability
 6. Audit Ledgers (Forecast Ledger, Agent Call Log, Drift Log, Failure Log)
@@ -91,7 +91,7 @@ def test_feature_store_crud_and_integrity():
 
 
 def test_champion_models_benchmark():
-    print("[TEST 3/6] Testing 3-Family Model Tournament vs 24h Naive Baseline...")
+    print("[TEST 3/6] Testing 4-Family Model Tournament vs 24h Naive Baseline...")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     assert os.path.exists(report_file), "Training report file not found!"
     anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
@@ -244,7 +244,7 @@ def test_tool_calling_copilot():
     assert offline_shap["used_llm"] is False and "get_shap_explainability_tool" in offline_shap["tools_used"], "Offline SHAP copilot fallback failed!"
     offline_models = ask_agentweather_copilot("Which champion model won RMSE benchmark?", state=sample_state, skip_llm=True)
     assert "get_model_tournament_tool" in offline_models["tools_used"] and "RMSE" in offline_models["answer"], "Offline benchmark copilot fallback failed!"
-    offline_sql = ask_agentweather_copilot("Show monthly historical SQL weather summary", state=sample_state, skip_llm=True)
+    offline_sql = ask_agentweather_copilot("  <script>alert(1)</script> Show monthly   historical SQL weather summary  ", state=sample_state, skip_llm=True)
     assert "query_historical_sql_tool" in offline_sql["tools_used"], "Offline SQL copilot routing failed!"
     sql_guard = query_historical_sql_tool.invoke({"sql_query": "DROP TABLE weather_history;"})
     assert "error" in sql_guard.lower(), "Copilot SQL tool did not block destructive SQL!"

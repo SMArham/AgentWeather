@@ -5,6 +5,7 @@ bounded conversation history, and deterministic offline/fallback grounding over
 live forecasts, family-native SHAP attributions, 3-family benchmarks, and drift logs.
 """
 import os
+import re
 import json
 import time
 import joblib
@@ -237,7 +238,7 @@ def ask_agentweather_copilot(
     Runs a bounded LangChain tool-calling loop with conversation memory (`HumanMessage` / `AIMessage` / `ToolMessage`).
     Returns dict with `answer`, `tools_used`, `used_llm`, and `latency_sec`.
     """
-    clean_q = str(question or "").strip()[:400]
+    clean_q = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(question or ""))).strip()[:400]
     if not clean_q:
         return {"answer": "Please enter a question about New York forecasts, SHAP drivers, models, or drift.", "tools_used": [], "used_llm": False, "latency_sec": 0.0}
 

@@ -1,9 +1,10 @@
 """
 Daily and Drift-Triggered Model Training Pipeline.
-Trains 3 distinct model families per metric (Method 1):
+Trains 4 distinct model families per metric:
   1. Statistical Time-Series: SARIMAX
-  2. Classical ML: Ridge & Random Forest
+  2. Classical ML: Ridge, Random Forest & HistGradientBoosting
   3. Deep Learning: PyTorch LSTM
+  4. Hybrid Ensemble: RidgeCV + HistGradientBoosting
 Evaluates against the 24h Naive Baseline (RMSE, MAE, R2) on chronological validation split.
 Replaces existing champion in Model Registry ONLY if new model scores strictly better.
 """
@@ -144,9 +145,9 @@ def evaluate_metrics(y_true, y_pred, n_features: int = 30):
 
 
 def run_training_pipeline(city: str = "New York"):
-    """Executes 3-family model tournament per metric and updates Model Registry safely."""
+    """Executes 4-family model tournament per metric and updates Model Registry safely."""
     from datetime import timezone
-    print(f"[{get_pkt_now().strftime('%Y-%m-%d %H:%M:%S PKT')}] Starting 3-Family Model Training Pipeline...")
+    print(f"[{get_pkt_now().strftime('%Y-%m-%d %H:%M:%S PKT')}] Starting 4-Family Model Training Pipeline...")
     df = None
     if os.path.exists(FEATURE_STORE_CSV):
         try:
@@ -432,7 +433,7 @@ def run_training_pipeline(city: str = "New York"):
         except Exception as e:
             print(f"  [Hopsworks Report Sync Note] {e}")
 
-    print("Training pipeline complete! 3-family champions saved to Model Registry.")
+    print("Training pipeline complete! 4-family champions saved to Model Registry.")
     return tournament_results
 
 

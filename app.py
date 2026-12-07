@@ -6,7 +6,7 @@ Timezone: Pakistan Standard Time (Asia/Karachi, UTC+05:00)
 Features:
 - 24-Hour Forecasts for all 6 metrics (AQI, Temp, Precip + Rain Prob, Humidity, UV, Wind)
 - News-Style Weather Report & Agent Activity Panel with Targeted Hazard Alerts
-- 3-Family Model Tournament (SARIMAX vs RidgeCV/RF vs PyTorch LSTM vs 24h Naive Baseline)
+- 4-Family Model Tournament (SARIMAX vs RidgeCV/RF/HistGB vs PyTorch LSTM vs Ridge+HistGB Ensemble vs 24h Naive Baseline)
 - EDA across all 6 metrics + Global & Local SHAP Explainability
 - Data Drift, Model Drift, Agent Call Logs & Failure Log Observability
 """
@@ -229,7 +229,7 @@ st.divider()
 # 2. Clean 4-Tab Industry Dashboard
 tab_main, tab_models, tab_xai, tab_obs = st.tabs([
     "🎙️ Forecast, News Report & Alerts",
-    "🏆 3-Family Model Tournament",
+    "🏆 4-Family Model Tournament",
     "🔬 EDA & SHAP Explainability",
     "🛡️ Drift & Agent Observability",
 ])
@@ -284,7 +284,7 @@ with tab_main:
                 st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index (NY Local Daylight)", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
 
         with st.expander("💬 Ask AgentWeather Copilot (Tool-Calling Q&A over Forecast, SHAP & Telemetry)", expanded=False):
-            st.caption("Uses bounded LangChain `@tool` calls (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`) + session memory.")
+            st.caption("Uses bounded LangChain `@tool` calls (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`, `query_historical_sql_tool`) + session memory.")
             chat_hist = st.session_state.setdefault("copilot_history", [])
             qc1, qc2, qc3 = st.columns(3)
             preset_q = None
