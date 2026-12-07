@@ -86,7 +86,7 @@ Each metric independently evaluates **6 candidates across 4 Model Families** —
 - **Full 2-Year EDA & Read-Only SQLite Views (`eda.py`):** Five-number summary (`Min, Q1, Median, Q3, Max`), `IQR`, `Skewness`, zero-inflated `3σ` tail %, Pearson/Spearman correlation toggle, 2-year distributions & monthly boxplots, NY-local 2×3 diurnal/seasonal curves, ACF (`1h..48h`) chart, **One-Way ANOVA `F` + Kruskal-Wallis `H` (`p < 0.05`)** hypothesis tests, and in-memory read-only SQLite `SELECT`/`WITH` analytical views (`weather_history_view`, `monthly_weather_summary`) guarded by `set_authorizer`.
 - **CI/CD & Always-Awake Automation (`.github/workflows/`):**
   - `feature_pipeline.yml`: Hourly (`0 * * * *`) ingestion + hybrid LangGraph cycle with `actions/cache@v4`.
-  - `training_pipeline.yml`: Daily (`0 19 * * *` / `00:00 PKT`) + drift-triggered 3-family training with 0.5% Hopsworks quota protection.
+  - `training_pipeline.yml`: Daily (`0 19 * * *` / `00:00 PKT`) + drift-triggered 4-family training with 0.5% Hopsworks quota protection.
   - `keep_awake.yml`: Automated Playwright headless Chromium keep-alive (`0 */4 * * *`) preventing Streamlit Community Cloud free-tier sleep.
   - `ci_tests.yml`: Automated syntax & 8-suite pipeline verification on every push/PR to `main`.
 

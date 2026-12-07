@@ -1,5 +1,5 @@
 """
-Custom Model Wrappers for AgentWeather 3-Family Tournament:
+Custom Model Wrappers for AgentWeather 4-Family Tournament:
 1. Statistical Time-Series: SarimaxForecaster (4-season PCA + contiguous 1h SARIMAX dynamics)
 2. Deep Learning: PyTorchLSTMRegressor (Multi-step 24h sliding-sequence torch.nn.LSTM with early stopping)
 """

@@ -427,7 +427,7 @@ def run_training_pipeline(city: str = "New York"):
                 hw_rep = mr.python.create_model(
                     name="agentweather_training_report",
                     metrics={"metrics_count": len(tournament_results)},
-                    description=f"AgentWeather 3-family tournament metadata for {city}",
+                    description=f"AgentWeather 4-family tournament metadata for {city}",
                 )
                 hw_rep.save(REPORT_FILE, keep_original_files=True)
         except Exception as e:

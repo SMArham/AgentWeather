@@ -2,7 +2,7 @@
 Grounded Tool-Calling Weather & MLOps Copilot for AgentWeather (New York).
 Combines LangChain @tool bindings, explicit tool_calls -> ToolMessage execution loops,
 bounded conversation history, and deterministic offline/fallback grounding over
-live forecasts, family-native SHAP attributions, 3-family benchmarks, and drift logs.
+live forecasts, family-native SHAP attributions, 4-family benchmarks, and drift logs.
 """
 import os
 import re

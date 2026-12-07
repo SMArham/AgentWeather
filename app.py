@@ -326,8 +326,8 @@ with tab_main:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
 with tab_models:
-    st.subheader("🏆 3-Family Model Tournament vs 24h Naive Baseline")
-    st.caption("One Model Per Metric • Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test • T+24h Exact Timestamp Targets (Imputed Targets Excluded) • Families: Statistical (SARIMAX), Classical ML (RidgeCV / Random Forest), Deep Learning (PyTorch LSTM)")
+    st.subheader("🏆 4-Family Model Tournament vs 24h Naive Baseline")
+    st.caption("One Model Per Metric • Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test • T+24h Exact Timestamp Targets (Imputed Targets Excluded) • Families: Statistical (SARIMAX), Classical ML (RidgeCV / RF / HistGB), Deep Learning (PyTorch LSTM), Ensemble (Ridge + HistGB)")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     if os.path.exists(report_file):
         try:
