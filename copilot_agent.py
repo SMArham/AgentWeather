@@ -8,6 +8,7 @@ import os
 import re
 import json
 import time
+import contextvars
 import joblib
 import pandas as pd
 from typing import List, Dict, Any, Optional
@@ -30,22 +31,35 @@ from utils import (
 )
 
 VALID_METRICS = ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation")
-_CONTEXT_STATE: Dict[str, Any] = {}
+_COPILOT_CTX: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("_COPILOT_CTX", default=None)
+
+
+def _get_ctx() -> Dict[str, Any]:
+    """Returns isolated per-request context state without cross-visitor mutation."""
+    return _COPILOT_CTX.get() or {}
+
+
+def _sanitize_user_text(raw: Any, max_len: int = 400) -> str:
+    """Strips HTML tags/angle brackets and normalizes whitespace safely."""
+    cleaned = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).replace("<", "&lt;").replace(">", "&gt;").strip()
+    return cleaned[:max_len]
 
 
 @tool
 def get_live_forecast_tool() -> str:
     """Returns New York's current 24h-ahead forecasts (exact units), +/-RMSE uncertainty, and active hazard alerts."""
     hydrate_cache_from_bootstrap(include_models=True)
-    forecast = _CONTEXT_STATE.get("forecast", {})
+    ctx = _get_ctx()
+    forecast = ctx.get("forecast", {})
     if not forecast:
         ledgers = read_ledger_records(FORECAST_LEDGER_FILE, limit=1)
         forecast = ledgers[-1].get("predictions", {}) if ledgers else {}
-    uncertainty = _CONTEXT_STATE.get("forecast_uncertainty", {})
-    alerts = _CONTEXT_STATE.get("alerts", [])
+    uncertainty = ctx.get("forecast_uncertainty", {})
+    alerts = ctx.get("alerts", [])
     payload = {
-        "city": _CONTEXT_STATE.get("city", TARGET_CITY),
-        "timestamp_pkt": _CONTEXT_STATE.get("timestamp", get_pkt_now().isoformat()),
+        "city": ctx.get("city", TARGET_CITY),
+        "timestamp_pkt": ctx.get("timestamp", get_pkt_now().isoformat()),
         "units": {
             "temperature": "C",
             "humidity": "%",
@@ -136,18 +150,19 @@ def query_telemetry_and_drift_tool(hours: int = 48) -> str:
                     "mean": round(float(tail[col].mean()), 2),
                     "max": round(float(tail[col].max()), 2),
                 }
+    ctx = _get_ctx()
     failures = read_ledger_records(FAILURE_LOG_FILE, limit=5)
     return json.dumps({
         "window_hours": window,
         "dataset_total_rows": total_rows,
         "imputed_rows_total": imputed_count,
         "telemetry_stats": stats,
-        "data_drift_ks": _CONTEXT_STATE.get("data_drift_score"),
-        "data_drift_pvalue": _CONTEXT_STATE.get("data_drift_pvalue"),
-        "worst_drift_metric": _CONTEXT_STATE.get("worst_drift_metric"),
-        "model_drift_ratio": _CONTEXT_STATE.get("model_drift_score"),
-        "drift_detected": _CONTEXT_STATE.get("drift_detected"),
-        "schema_verified": _CONTEXT_STATE.get("schema_verified", True),
+        "data_drift_ks": ctx.get("data_drift_score"),
+        "data_drift_pvalue": ctx.get("data_drift_pvalue"),
+        "worst_drift_metric": ctx.get("worst_drift_metric"),
+        "model_drift_ratio": ctx.get("model_drift_score"),
+        "drift_detected": ctx.get("drift_detected"),
+        "schema_verified": ctx.get("schema_verified", True),
         "recent_failures_logged": len(failures),
     })
 
@@ -238,67 +253,77 @@ def ask_agentweather_copilot(
     Runs a bounded LangChain tool-calling loop with conversation memory (`HumanMessage` / `AIMessage` / `ToolMessage`).
     Returns dict with `answer`, `tools_used`, `used_llm`, and `latency_sec`.
     """
-    clean_q = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(question or ""))).strip()[:400]
+    clean_q = _sanitize_user_text(question, max_len=400)
     if not clean_q:
         return {"answer": "Please enter a question about New York forecasts, SHAP drivers, models, or drift.", "tools_used": [], "used_llm": False, "latency_sec": 0.0}
 
-    if state:
-        _CONTEXT_STATE.clear()
-        _CONTEXT_STATE.update(state)
-
+    ctx_snapshot = dict(state) if state else {}
+    ctx_token = _COPILOT_CTX.set(ctx_snapshot)
     t0 = time.time()
-    if not hasattr(_utils, "get_groq_llm"):
-        importlib.reload(_utils)
-    llm = None if skip_llm else _utils.get_groq_llm(temperature=0.2, max_tokens=700, timeout=15)
-    if llm is None:
-        out = _deterministic_copilot_reply(clean_q)
-        out["latency_sec"] = round(time.time() - t0, 3)
-        log_agent_call("WeatherCopilotAgent", clean_q, out["answer"], out["latency_sec"], status="SUCCESS")
-        return out
-
-    messages: List[Any] = [SystemMessage(content=_SYSTEM_PROMPT)]
-    for turn in (chat_history or [])[-6:]:
-        role = turn.get("role", "user")
-        content = str(turn.get("content", ""))[:600]
-        if role == "user":
-            messages.append(HumanMessage(content=content))
-        elif role == "assistant":
-            messages.append(AIMessage(content=content))
-    messages.append(HumanMessage(content=clean_q))
-
-    tools_used: List[str] = []
     try:
-        llm_with_tools = llm.bind_tools(COPILOT_TOOLS)
-        for _ in range(3):
-            resp = llm_with_tools.invoke(messages)
-            messages.append(resp)
-            if not getattr(resp, "tool_calls", None):
-                answer = str(resp.content or "").replace("<", "&lt;").replace(">", "&gt;").strip()
-                if not answer:
-                    raise ValueError("Empty copilot response")
-                latency = round(time.time() - t0, 3)
-                log_agent_call("WeatherCopilotAgent", clean_q, answer, latency, status="SUCCESS")
-                return {"answer": answer, "tools_used": tools_used, "used_llm": True, "latency_sec": latency}
+        if not hasattr(_utils, "get_groq_llm"):
+            importlib.reload(_utils)
+        llm = None if skip_llm else _utils.get_groq_llm(temperature=0.2, max_tokens=700, timeout=15)
+        if llm is None:
+            out = _deterministic_copilot_reply(clean_q)
+            out["latency_sec"] = round(time.time() - t0, 3)
+            log_agent_call("WeatherCopilotAgent", clean_q, out["answer"], out["latency_sec"], status="SUCCESS")
+            return out
 
-            for tc in resp.tool_calls:
-                t_name = tc.get("name", "")
-                t_args = tc.get("args", {}) or {}
-                t_id = tc.get("id", t_name)
-                fn = _TOOL_MAP.get(t_name)
-                tool_result = fn.invoke(t_args) if fn else json.dumps({"error": f"Unknown tool {t_name}"})
-                if t_name and t_name not in tools_used:
-                    tools_used.append(t_name)
-                messages.append(ToolMessage(content=str(tool_result), tool_call_id=t_id))
+        messages: List[Any] = [SystemMessage(content=_SYSTEM_PROMPT)]
+        for turn in (chat_history or [])[-6:]:
+            role = turn.get("role", "user")
+            content = _sanitize_user_text(turn.get("content", ""), max_len=600)
+            if not content:
+                continue
+            if role == "user":
+                messages.append(HumanMessage(content=content))
+            elif role == "assistant":
+                messages.append(AIMessage(content=content))
+        messages.append(HumanMessage(content=clean_q))
 
-        final_resp = llm.invoke(messages)
-        answer = str(final_resp.content or "").replace("<", "&lt;").replace(">", "&gt;").strip()
-        if not answer:
-            raise ValueError("Empty final copilot response")
-        latency = round(time.time() - t0, 3)
-        log_agent_call("WeatherCopilotAgent", clean_q, answer, latency, status="SUCCESS")
-        return {"answer": answer, "tools_used": tools_used, "used_llm": True, "latency_sec": latency}
-    except Exception as e:
-        out = _deterministic_copilot_reply(clean_q)
-        out["latency_sec"] = round(time.time() - t0, 3)
-        log_agent_call("WeatherCopilotAgent", clean_q, out["answer"], out["latency_sec"], status="FAILED_FALLBACK", error=sanitize_error(e))
-        return out
+        tools_used: List[str] = []
+        try:
+            llm_with_tools = llm.bind_tools(COPILOT_TOOLS)
+            for _ in range(3):
+                resp = llm_with_tools.invoke(messages)
+                messages.append(resp)
+                if not getattr(resp, "tool_calls", None):
+                    answer = str(resp.content or "").replace("<", "&lt;").replace(">", "&gt;").strip()
+                    if not answer:
+                        raise ValueError("Empty copilot response")
+                    latency = round(time.time() - t0, 3)
+                    log_agent_call("WeatherCopilotAgent", clean_q, answer, latency, status="SUCCESS")
+                    return {"answer": answer, "tools_used": tools_used, "used_llm": True, "latency_sec": latency}
+
+                for tc in (resp.tool_calls or [])[:4]:
+                    t_name = tc.get("name", "") if isinstance(tc, dict) else ""
+                    raw_args = tc.get("args", {}) if isinstance(tc, dict) else {}
+                    t_args = raw_args if isinstance(raw_args, dict) else {}
+                    t_id = tc.get("id", t_name) if isinstance(tc, dict) else t_name
+                    fn = _TOOL_MAP.get(t_name)
+                    if fn:
+                        try:
+                            tool_result = fn.invoke(t_args)
+                        except Exception as tool_err:
+                            tool_result = json.dumps({"error": sanitize_error(tool_err)})
+                    else:
+                        tool_result = json.dumps({"error": f"Unknown tool {t_name}"})
+                    if t_name and t_name not in tools_used:
+                        tools_used.append(t_name)
+                    messages.append(ToolMessage(content=str(tool_result), tool_call_id=t_id))
+
+            final_resp = llm.invoke(messages)
+            answer = str(final_resp.content or "").replace("<", "&lt;").replace(">", "&gt;").strip()
+            if not answer:
+                raise ValueError("Empty final copilot response")
+            latency = round(time.time() - t0, 3)
+            log_agent_call("WeatherCopilotAgent", clean_q, answer, latency, status="SUCCESS")
+            return {"answer": answer, "tools_used": tools_used, "used_llm": True, "latency_sec": latency}
+        except Exception as e:
+            out = _deterministic_copilot_reply(clean_q)
+            out["latency_sec"] = round(time.time() - t0, 3)
+            log_agent_call("WeatherCopilotAgent", clean_q, out["answer"], out["latency_sec"], status="FAILED_FALLBACK", error=sanitize_error(e))
+            return out
+    finally:
+        _COPILOT_CTX.reset(ctx_token)

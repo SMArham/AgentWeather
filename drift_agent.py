@@ -13,7 +13,6 @@ from scipy.stats import ks_2samp
 from state import AgentWeatherState
 from utils import (
     log_drift_event,
-    read_ledger_records,
     read_merged_ledger_records,
     get_secret,
     sanitize_error,
@@ -62,12 +61,6 @@ def compute_data_drift_details(df: pd.DataFrame) -> tuple[float, float, str, lis
                     worst_p = p_f
                     worst_metric = col
     return round(max_ks, 4), round(worst_p, 6), worst_metric, breakdown
-
-
-def compute_data_drift(df: pd.DataFrame) -> tuple[float, str]:
-    """Compares recent 7-day (168h) window against preceding 30-day (720h) seasonal reference."""
-    max_ks, _, worst_metric, _ = compute_data_drift_details(df)
-    return max_ks, worst_metric
 
 
 def compute_model_drift(df: pd.DataFrame) -> float:

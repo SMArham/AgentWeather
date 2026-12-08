@@ -178,6 +178,7 @@ def run_weather_report_agent(state: AgentWeatherState) -> dict:
             pass
     return {
         "weather_report": report_text,
+        "weather_report_skipped": False,
         "report_quality_score": quality_score,
         "agent_logs": [{
             "agent": "WeatherReportAgent",

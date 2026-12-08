@@ -240,6 +240,11 @@ def test_tiered_imputation_and_peak_validation():
         raise AssertionError("Read-only SQL guard failed to reject DROP TABLE!")
     except ValueError:
         pass
+    try:
+        run_readonly_sql_analytics(df, "SELECT " + ("1, " * 700) + "1;")
+        raise AssertionError("SQL length guard failed to reject oversized query!")
+    except ValueError:
+        pass
     print(
         f"  ✓ Tiered Imputation & Peak Validation passed! "
         f"1-3h Log-AQI RMSE={val_metrics['short_aqi_log_rmse']} (Linear={val_metrics['short_aqi_linear_rmse']}), "
@@ -265,7 +270,13 @@ def test_tool_calling_copilot():
     assert "query_historical_sql_tool" in offline_sql["tools_used"], "Offline SQL copilot routing failed!"
     sql_guard = query_historical_sql_tool.invoke({"sql_query": "DROP TABLE weather_history;"})
     assert "error" in sql_guard.lower(), "Copilot SQL tool did not block destructive SQL!"
-    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool & SQL fallbacks passed!")
+
+    # Verify ContextVar session isolation (simulated state must never bleed into subsequent state=None request)
+    sim_only_state = {"forecast": {"temperature": 39.9, "aqi": 299.0}, "alerts": [{"metric": "AQI"}], "drift_detected": True}
+    ask_agentweather_copilot("Summarize current forecast", state=sim_only_state, skip_llm=True)
+    isolated_next = ask_agentweather_copilot("Summarize current forecast", state=None, skip_llm=True)
+    assert "39.9" not in isolated_next["answer"] and "299.0" not in isolated_next["answer"], "Copilot ContextVar isolation leaked prior state!"
+    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool, ContextVar isolation & SQL fallbacks passed!")
 
 
 if __name__ == "__main__":

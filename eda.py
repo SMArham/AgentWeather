@@ -5,6 +5,7 @@ Computes descriptive statistics, correlation matrices, NY-local diurnal profiles
 """
 import os
 import re
+import time
 import sqlite3
 from zoneinfo import ZoneInfo
 import numpy as np
@@ -184,6 +185,8 @@ SQL_PRESET_QUERIES = {
 def run_readonly_sql_analytics(df: pd.DataFrame, sql_query: str) -> pd.DataFrame:
     """Executes strictly read-only SELECT/WITH queries over 2-year New York SQLite views."""
     clean_sql = str(sql_query or "").strip()
+    if len(clean_sql) > 2000:
+        raise ValueError("SQL query exceeds 2,000-character safety limit.")
     if not clean_sql or ";" in clean_sql.rstrip(";"):
         raise ValueError("Only a single SELECT statement is permitted.")
     if not re.match(r"^(SELECT|WITH)\b", clean_sql, flags=re.IGNORECASE):
@@ -237,8 +240,19 @@ def run_readonly_sql_analytics(df: pd.DataFrame, sql_query: str) -> pd.DataFrame
                 return sqlite3.SQLITE_OK
             return sqlite3.SQLITE_DENY
 
+        deadline = time.monotonic() + 2.5
+
+        def _abort_if_slow() -> int:
+            return 1 if time.monotonic() > deadline else 0
+
         conn.set_authorizer(_readonly_authorizer)
-        res_df = pd.read_sql_query(clean_sql.rstrip(";"), conn)
+        conn.set_progress_handler(_abort_if_slow, 50_000)
+        try:
+            res_df = pd.read_sql_query(clean_sql.rstrip(";"), conn)
+        except Exception as exec_err:
+            if "interrupted" in str(exec_err).lower():
+                raise ValueError("SQL query exceeded 2.5s complexity timeout (avoid heavy cross-joins).") from exec_err
+            raise ValueError(f"Invalid SQLite analytics query: {exec_err}") from exec_err
         return res_df.head(200)
     finally:
         conn.close()

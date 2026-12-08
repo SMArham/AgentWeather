@@ -12,6 +12,7 @@ Features:
 """
 import importlib
 import os
+import re
 import sys
 import time
 import joblib
@@ -153,7 +154,8 @@ st.markdown(
     @media (max-width: 768px) {
         .block-container { padding: 1rem 0.75rem !important; }
         h1 { font-size: 1.55rem !important; }
-        div[data-testid="stMetricValue"] { font-size: 1.35rem !important; }
+        div[data-testid="stMetricValue"] { font-size: 1.35rem !important; overflow-wrap: anywhere; }
+        .stMarkdown p { overflow-wrap: anywhere; }
     }
     </style>
     """,
@@ -299,7 +301,8 @@ with tab_main:
                 user_q = st.text_input("Ask a question about New York weather, SHAP drivers, models, or drift:", placeholder="e.g., What drives AQI forecasts right now?")
                 submitted = st.form_submit_button("Ask AgentWeather Copilot", width="stretch")
 
-            active_q = preset_q or (user_q.strip() if submitted and user_q.strip() else None)
+            raw_q = preset_q or (user_q.strip() if submitted and user_q.strip() else None)
+            active_q = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(raw_q or ""))).replace("<", "&lt;").replace(">", "&gt;").strip()[:400] if raw_q else None
             if active_q:
                 allowed, msg = _allow_action("copilot_chat", cooldown_sec=6, max_per_session=12)
                 if not allowed:
@@ -317,11 +320,12 @@ with tab_main:
                     st.rerun()
 
             for msg_item in reversed(chat_hist[-6:]):
+                safe_content = str(msg_item.get("content", "")).replace("<", "&lt;").replace(">", "&gt;")
                 if msg_item["role"] == "user":
-                    st.markdown(f"**🧑 You:** {msg_item['content']}")
+                    st.markdown(f"**🧑 You:** {safe_content}")
                 else:
                     tools_tag = f" *(Tools: `{', '.join(msg_item['tools'])}` · {msg_item.get('latency', 0)}s)*" if msg_item.get("tools") else ""
-                    st.info(f"**🤖 AgentWeather Copilot:**{tools_tag}\n\n{msg_item['content']}")
+                    st.info(f"**🤖 AgentWeather Copilot:**{tools_tag}\n\n{safe_content}")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 

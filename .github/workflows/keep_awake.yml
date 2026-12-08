@@ -1,5 +1,8 @@
 name: Keep Streamlit Cloud Dashboard Awake
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: '0 */4 * * *'  # Every 4 hours (well under Streamlit Cloud's 12h hibernation timeout)

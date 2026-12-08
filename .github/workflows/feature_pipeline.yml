@@ -1,5 +1,8 @@
 name: Hourly Feature & Agentic Pipeline
 
+permissions:
+  contents: read
+
 on:
   schedule:
     - cron: '0 * * * *'  # Runs every hour
@@ -12,6 +15,7 @@ concurrency:
 jobs:
   ingest-and-forecast:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       TZ: Asia/Karachi
     steps:

@@ -257,6 +257,7 @@ def sync_log_to_hopsworks(log_type: str, record: Dict[str, Any]) -> None:
                     "payload": json.dumps(record),
                 }
                 _HOPSWORKS_OBS_FG_CACHE.insert(pd.DataFrame([row]), write_options={"wait_for_job": False})
+            with _HOPSWORKS_LOG_LOCK:
                 _HOPSWORKS_LOG_CACHE["timestamp"] = 0.0
         except Exception:
             pass
@@ -678,9 +679,12 @@ def sync_champions_from_hopsworks(
 def trigger_background_mr_sync(model_dir: str, report_file: str, target_metrics: List[str], city: str) -> None:
     """Starts a single non-blocking Hopsworks MR refresh per process so web visitors never wait on cold boot."""
     global _HW_MR_SYNC_STARTED
-    if _HW_MR_SYNC_STARTED or not get_secret("HOPSWORKS_API_KEY"):
+    if not get_secret("HOPSWORKS_API_KEY"):
         return
-    _HW_MR_SYNC_STARTED = True
+    with _THREADS_LOCK:
+        if _HW_MR_SYNC_STARTED:
+            return
+        _HW_MR_SYNC_STARTED = True
     t = threading.Thread(
         target=sync_champions_from_hopsworks,
         kwargs={
