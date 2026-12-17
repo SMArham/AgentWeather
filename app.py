@@ -318,6 +318,13 @@ st.markdown(
     section[data-testid="stSidebar"] {
         border-right: 1px solid var(--aw-border);
     }
+    [data-testid="stPlotlyChart"], .js-plotly-plot {
+        max-width: 100% !important;
+    }
+    [data-testid="stDataFrame"] {
+        max-width: 100% !important;
+        overflow-x: auto !important;
+    }
     .stMarkdown p { overflow-wrap: anywhere; }
     @media (max-width: 992px) {
         .block-container { padding: 1.4rem 1rem !important; }
@@ -537,7 +544,7 @@ with tab_models:
     if os.path.exists(report_file):
         try:
             report = _load_training_report(report_file, os.path.getmtime(report_file))
-            rows = []
+            rows_acc, rows_diag = [], []
             for m, d in report.items():
                 c_s = d["champion_scores"]
                 n_s = d["naive_baseline_scores"]
@@ -551,24 +558,31 @@ with tab_models:
                 o_ratio = d.get("overfit_ratio")
                 ts_cv = d.get("ts_cv_rmse")
                 ts_std = d.get("ts_cv_std")
-                rows.append({
+                rows_acc.append({
                     "Metric": m.upper(),
                     "Champion Model": d["champion_model"],
                     "Val RMSE (Champ / Naive)": f"{c_s['rmse']} / {n_s['rmse']}",
                     "Val MAE (Champ / Naive)": f"{c_s['mae']} / {n_s['mae']}",
                     "Val R² / Adj R²": f"{c_s['r2']} / {c_s.get('adj_r2', '-')}",
                     "Test RMSE / R²": f"{t_s.get('rmse', '-')} / {t_s.get('r2', '-')}",
+                    "Improvement": f"+{d['improvement_pct']}%",
+                })
+                rows_diag.append({
+                    "Metric": m.upper(),
                     "Fit Ratio (Val/Tr)": f"{o_ratio}x" if o_ratio is not None else "-",
                     "TS-CV RMSE": f"{ts_cv} ± {ts_std}" if ts_cv is not None and ts_std is not None else "-",
-                    "Improvement": f"+{d['improvement_pct']}%",
                     "Test Significance": p_str,
                     "PI Cov (68%/95%)": f"{c68}% / {c95}%" if c68 is not None and c95 is not None else "-",
                     "Excluded Imputed": d.get("excluded_imputed_targets", 0),
                     "Registry": "Updated" if d.get("replaced_registry") else "Retained",
                 })
-            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(rows_acc), width="stretch", hide_index=True)
 
-            sel_m = st.selectbox("Inspect 4-Family Model Breakdown & Horizon Progression for Metric:", list(report.keys()))
+            st.markdown("**Validation Diagnostics, Significance & Coverage Audit**")
+            st.dataframe(pd.DataFrame(rows_diag), width="stretch", hide_index=True)
+
+            st.divider()
+            sel_m = st.selectbox("Inspect 4-Family Model Breakdown & Horizon Progression for Metric:", list(report.keys()), key="model_breakdown_m")
             if sel_m and "all_families" in report[sel_m]:
                 fam_map = dict(report[sel_m]["all_families"])
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
@@ -580,6 +594,7 @@ with tab_models:
                     "adj_r2": "Adjusted R²",
                 })
                 ordered_cols = [c for c in ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²", "Adjusted R²"] if c in fam_df.columns]
+                st.markdown(f"**4-Family Model Comparison ({sel_m.upper()})**")
                 st.dataframe(fam_df[ordered_cols], width="stretch", hide_index=True)
 
             anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
@@ -644,23 +659,20 @@ with tab_xai:
 
         st.divider()
         dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
-        d_left, d_right = st.columns(2, gap="medium")
-        with d_left:
-            fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
-            _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}", height=380, bottom_margin=52)
-            _render_chart(fig_hist)
-        with d_right:
-            box_df = get_monthly_boxplot_frame(df_eda, dist_m)
-            if not box_df.empty:
-                fig_box = px.box(
-                    box_df,
-                    x="Month",
-                    y=dist_m,
-                    category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
-                    color_discrete_sequence=["#7AA2F7"],
-                )
-                _style_plotly_fig(fig_box, title=f"Monthly Seasonal Boxplot: {dist_m.upper()}", height=380, bottom_margin=52)
-                _render_chart(fig_box)
+        fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
+        _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}", height=360, bottom_margin=52)
+        _render_chart(fig_hist)
+        box_df = get_monthly_boxplot_frame(df_eda, dist_m)
+        if not box_df.empty:
+            fig_box = px.box(
+                box_df,
+                x="Month",
+                y=dist_m,
+                category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
+                color_discrete_sequence=["#7AA2F7"],
+            )
+            _style_plotly_fig(fig_box, title=f"Monthly Seasonal Boxplot: {dist_m.upper()}", height=360, bottom_margin=52)
+            _render_chart(fig_box)
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -677,92 +689,88 @@ with tab_xai:
             dep_feat = shap_bundle["dependence_feature"]
             dep_df = shap_bundle["dependence_df"]
 
-            s1, s2 = st.columns(2, gap="medium")
-            with s1:
-                if not g_shap.empty:
-                    g_plot = g_shap.head(8).iloc[::-1].copy()
-                    g_plot["Short Feature"] = g_plot["Feature"].map(_short_feat_label)
-                    fig_g = px.bar(
-                        g_plot,
-                        x="Mean |SHAP Value|",
-                        y="Short Feature",
-                        orientation="h",
-                        hover_data={"Feature": True, "Short Feature": False, "Mean |SHAP Value|": True},
-                        color="Mean |SHAP Value|",
-                        color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]],
-                    )
-                    fig_g.update_yaxes(title="")
-                    _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})", height=420, bottom_margin=84)
-                    _render_chart(fig_g)
-            with s2:
-                wf_steps = wf["steps"]
-                wf_labels = ["Baseline"] + [_short_feat_label(st_s["label"]) for st_s in wf_steps] + ["Forecast"]
-                wf_hover = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Forecast"]
-                wf_measures = ["absolute"] + ["relative"] * len(wf_steps) + ["total"]
-                wf_values = [wf["base_value"]] + [st_s["contribution"] for st_s in wf_steps] + [wf["prediction"]]
-                cum_val = wf["base_value"]
-                path_vals = [cum_val]
-                for st_s in wf_steps:
-                    cum_val += st_s["contribution"]
-                    path_vals.append(cum_val)
-                path_vals.append(wf["prediction"])
-                y_min, y_max = min(path_vals), max(path_vals)
-                y_pad = max(0.5, (y_max - y_min) * 0.28)
-                fig_wf = go.Figure(go.Waterfall(
-                    orientation="v",
-                    measure=wf_measures,
-                    x=wf_labels,
-                    y=wf_values,
-                    hovertext=wf_hover,
-                    text=[f"{v:+.2f}" if m == "relative" else f"{v:.2f}" for v, m in zip(wf_values, wf_measures)],
-                    textposition="outside",
-                    increasing=dict(marker=dict(color="#F45B69")),
-                    decreasing=dict(marker=dict(color="#4CC9B0")),
-                    totals=dict(marker=dict(color="#7AA2F7")),
-                ))
-                fig_wf.update_layout(
-                    xaxis=dict(tickangle=-30, automargin=True),
-                    yaxis=dict(range=[y_min - y_pad, y_max + y_pad], automargin=True),
+            if not g_shap.empty:
+                g_plot = g_shap.head(8).iloc[::-1].copy()
+                g_plot["Short Feature"] = g_plot["Feature"].map(_short_feat_label)
+                fig_g = px.bar(
+                    g_plot,
+                    x="Mean |SHAP Value|",
+                    y="Short Feature",
+                    orientation="h",
+                    hover_data={"Feature": True, "Short Feature": False, "Mean |SHAP Value|": True},
+                    color="Mean |SHAP Value|",
+                    color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]],
                 )
-                _style_plotly_fig(
-                    fig_wf,
-                    title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}",
-                    height=420,
-                    show_legend=False,
-                    bottom_margin=84,
-                    left_margin=58,
-                )
-                _render_chart(fig_wf)
+                fig_g.update_yaxes(title="")
+                _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})", height=370, bottom_margin=64)
+                _render_chart(fig_g)
 
-            s3, s4 = st.columns(2, gap="medium")
-            with s3:
-                if not bee_df.empty:
-                    short_bee_order = [_short_feat_label(f) for f in bee_order]
-                    fig_bee = px.scatter(
-                        bee_df,
-                        x="SHAP Value",
-                        y="Y Pos",
-                        color="Normalized Feature Value",
-                        color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
-                        hover_data={"Feature": True, "Raw Value": True, "SHAP Value": True, "Y Pos": False, "Normalized Feature Value": False},
-                    )
-                    fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
-                    fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(short_bee_order))), ticktext=short_bee_order, title="", automargin=True)
-                    fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
-                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})", height=410, bottom_margin=56)
-                    _render_chart(fig_bee)
-            with s4:
-                if not dep_df.empty:
-                    fig_dep = px.scatter(
-                        dep_df,
-                        x="Feature Value",
-                        y="SHAP Impact",
-                        color="SHAP Impact",
-                        color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
-                    )
-                    fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
-                    _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_m.upper()})", height=410, bottom_margin=56)
-                    _render_chart(fig_dep)
+            wf_steps = wf["steps"]
+            wf_labels = ["Baseline"] + [_short_feat_label(st_s["label"]) for st_s in wf_steps] + ["Forecast"]
+            wf_hover = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Forecast"]
+            wf_measures = ["absolute"] + ["relative"] * len(wf_steps) + ["total"]
+            wf_values = [wf["base_value"]] + [st_s["contribution"] for st_s in wf_steps] + [wf["prediction"]]
+            cum_val = wf["base_value"]
+            path_vals = [cum_val]
+            for st_s in wf_steps:
+                cum_val += st_s["contribution"]
+                path_vals.append(cum_val)
+            path_vals.append(wf["prediction"])
+            y_min, y_max = min(path_vals), max(path_vals)
+            y_pad = max(0.5, (y_max - y_min) * 0.28)
+            fig_wf = go.Figure(go.Waterfall(
+                orientation="v",
+                measure=wf_measures,
+                x=wf_labels,
+                y=wf_values,
+                hovertext=wf_hover,
+                text=[f"{v:+.2f}" if m == "relative" else f"{v:.2f}" for v, m in zip(wf_values, wf_measures)],
+                textposition="outside",
+                increasing=dict(marker=dict(color="#F45B69")),
+                decreasing=dict(marker=dict(color="#4CC9B0")),
+                totals=dict(marker=dict(color="#7AA2F7")),
+            ))
+            fig_wf.update_layout(
+                xaxis=dict(tickangle=-18, automargin=True),
+                yaxis=dict(range=[y_min - y_pad, y_max + y_pad], automargin=True),
+            )
+            _style_plotly_fig(
+                fig_wf,
+                title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}",
+                height=380,
+                show_legend=False,
+                bottom_margin=72,
+                left_margin=58,
+            )
+            _render_chart(fig_wf)
+
+            if not bee_df.empty:
+                short_bee_order = [_short_feat_label(f) for f in bee_order]
+                fig_bee = px.scatter(
+                    bee_df,
+                    x="SHAP Value",
+                    y="Y Pos",
+                    color="Normalized Feature Value",
+                    color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
+                    hover_data={"Feature": True, "Raw Value": True, "SHAP Value": True, "Y Pos": False, "Normalized Feature Value": False},
+                )
+                fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
+                fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(short_bee_order))), ticktext=short_bee_order, title="", automargin=True)
+                fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
+                _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})", height=370, bottom_margin=56)
+                _render_chart(fig_bee)
+
+            if not dep_df.empty:
+                fig_dep = px.scatter(
+                    dep_df,
+                    x="Feature Value",
+                    y="SHAP Impact",
+                    color="SHAP Impact",
+                    color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
+                )
+                fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
+                _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_m.upper()})", height=360, bottom_margin=56)
+                _render_chart(fig_dep)
 
         _METRIC_COLORS = {
             "temperature": "#F2994A",
@@ -850,7 +858,8 @@ with tab_xai:
         st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")
         val_imp = _load_imputation_validation(df_eda)
         imputed_rows = int(df_eda["is_imputed"].sum()) if "is_imputed" in df_eda.columns else 0
-        q1, q2, q3, q4 = st.columns(4)
+        q1, q2 = st.columns(2)
+        q3, q4 = st.columns(2)
         q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", delta=f"{imputed_rows} imputed (excluded)", delta_color="off")
         q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear baseline: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
         q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", delta=f"MAE: {val_imp['medium_aqi_mae']}", delta_color="off")
@@ -922,7 +931,8 @@ with tab_obs:
             st.caption(
                 "Controlled triggers to verify fail-safe fallbacks and logging without altering production schedules or API keys."
             )
-            b1, b2, b3, b4 = st.columns(4)
+            b1, b2 = st.columns(2)
+            b3, b4 = st.columns(2)
             if b1.button("Simulate Hazard Alerts", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
