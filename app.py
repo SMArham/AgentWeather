@@ -10,11 +10,14 @@ Features:
 - EDA across all 6 metrics + Global & Local SHAP Explainability
 - Data Drift, Model Drift, Agent Call Logs & Failure Log Observability
 """
+import html
 import importlib
 import os
 import re
 import sys
 import time
+from datetime import datetime
+from typing import Any
 import joblib
 import pandas as pd
 import plotly.express as px
@@ -146,6 +149,241 @@ def _style_plotly_fig(
 def _render_chart(fig: go.Figure, key: str | None = None) -> None:
     """Renders responsive Plotly figures without floating modebar collision."""
     st.plotly_chart(fig, width="stretch", key=key, config={"displayModeBar": False, "responsive": True})
+
+
+_METRIC_COLORS = {
+    "temperature": "#F2994A",
+    "humidity": "#7AA2F7",
+    "aqi": "#EAB308",
+    "uv_index": "#F45B69",
+    "wind_speed": "#4CC9B0",
+    "precipitation": "#5B9BD5",
+}
+_METRIC_DISPLAY = {
+    "temperature": "Temperature (°C)",
+    "humidity": "Humidity (%)",
+    "aqi": "US AQI",
+    "uv_index": "UV Index",
+    "wind_speed": "Wind Speed (m/s)",
+    "precipitation": "Precipitation (mm)",
+}
+_METRIC_LABELS = {
+    "temperature": "Temp (°C)",
+    "humidity": "Humidity (%)",
+    "aqi": "US AQI",
+    "uv_index": "UV Index",
+    "wind_speed": "Wind (m/s)",
+    "precipitation": "Precip (mm)",
+}
+_LEDGER_COL_MAP = {
+    "timestamp": "Time (PKT)",
+    "agent": "Agent",
+    "metric": "Metric",
+    "drift_type": "Drift Check",
+    "score": "Score",
+    "threshold": "Threshold",
+    "action": "Action Taken",
+    "prompt": "Prompt / Trigger",
+    "response": "Outcome",
+    "latency_sec": "Latency (s)",
+    "status": "Status",
+    "city": "City",
+    "temperature": "Temp (°C)",
+    "humidity": "Humidity (%)",
+    "aqi": "US AQI",
+    "uv_index": "UV Index",
+    "wind_speed": "Wind (m/s)",
+    "wind_deg": "Dir (°)",
+    "precipitation": "Precip (mm)",
+    "rain_probability": "Rain (%)",
+    "error": "Error Detail",
+    "ny_local_ts": "NY Time",
+    "ny_season": "Season",
+    "month": "Month",
+    "hours": "Hours",
+    "avg_temp_c": "Avg Temp (°C)",
+    "avg_humidity_pct": "Avg Humidity (%)",
+    "avg_aqi": "Avg AQI",
+    "max_aqi": "Peak AQI",
+    "avg_wind_ms": "Avg Wind (m/s)",
+    "rainy_hours": "Rainy Hours",
+    "aqi_tier": "AQI Tier",
+    "sky_state": "Condition",
+}
+
+
+def _fmt_ts_compact(raw: Any) -> str:
+    """Formats ISO-8601 timestamps into concise readable PKT timestamps for table cells."""
+    txt = str(raw or "").strip()
+    if not txt or "T" not in txt:
+        return txt
+    try:
+        dt = datetime.fromisoformat(txt)
+        return dt.strftime("%d %b %Y, %H:%M")
+    except Exception:
+        return txt[:19].replace("T", " ")
+
+
+def _badge_html(text: str, tone: str = "muted") -> str:
+    safe_tone = tone if tone in ("good", "info", "warn", "alert", "muted") else "muted"
+    return f'<span class="aw-badge aw-badge-{safe_tone}">{html.escape(str(text))}</span>'
+
+
+def _format_table_cell(
+    col_name: str,
+    val: Any,
+    *,
+    heat_cols: set[str] | None = None,
+    bar_cols: set[str] | None = None,
+    compact_text: bool = False,
+) -> tuple[str, str]:
+    """Formats a single table cell into escaped HTML plus optional inline TD style & class."""
+    col_low = col_name.lower()
+    td_cls = ""
+    td_style = ""
+
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return '<span class="aw-muted">—</span>', "aw-num", ""
+
+    raw_str = _strip_ui_emojis(str(val).strip())
+    if raw_str in ("", "-", "nan", "None"):
+        return '<span class="aw-muted">—</span>', "aw-num", ""
+
+    if col_low in ("metric",):
+        key = raw_str.lower()
+        dot_color = _METRIC_COLORS.get(key, "#7AA2F7" if "rolling" in key else "#94A3B8")
+        label = "Rolling 24h Errors" if key == "rolling_24h" else _METRIC_DISPLAY.get(key, raw_str)
+        return (
+            f'<span class="aw-metric-cell"><span class="aw-dot" style="background:{dot_color};"></span>'
+            f'<span>{html.escape(label)}</span></span>',
+            "aw-lead",
+            "",
+        )
+
+    if col_low == "agent":
+        tone = "good" if "report" in raw_str.lower() else ("info" if "alert" in raw_str.lower() else "warn")
+        return _badge_html(raw_str, tone), "", ""
+
+    if col_low in ("time (pkt)", "timestamp", "ny time", "ny_local_ts"):
+        return html.escape(_fmt_ts_compact(raw_str)), "aw-nowrap aw-muted-txt", ""
+
+    if col_low in ("champion model", "model family", "model"):
+        if "naive" in raw_str.lower():
+            return _badge_html(raw_str, "muted"), "", ""
+        if "ensemble" in raw_str.lower() or raw_str.startswith("Champion"):
+            return _badge_html(raw_str, "good"), "", ""
+        if "lstm" in raw_str.lower() or "deep" in raw_str.lower():
+            return _badge_html(raw_str, "info"), "", ""
+        if "sarimax" in raw_str.lower() or "statistical" in raw_str.lower():
+            return _badge_html(raw_str, "warn"), "", ""
+        return _badge_html(raw_str, "info"), "", ""
+
+    if bar_cols and col_name in bar_cols:
+        num_m = re.search(r"[+-]?\d+(?:\.\d+)?", raw_str)
+        if num_m:
+            pct = float(num_m.group(0))
+            fill_w = max(4.0, min(100.0, abs(pct) * 2.8))
+            tone_cls = "good" if pct >= 0 else "alert"
+            return (
+                f'<div class="aw-gain"><span class="aw-gain-val aw-txt-{tone_cls}">{html.escape(raw_str)}</span>'
+                f'<div class="aw-bar-track"><div class="aw-bar-fill aw-bar-{tone_cls}" style="width:{fill_w:.1f}%;"></div></div></div>',
+                "aw-num",
+                "",
+            )
+
+    if col_low in ("test significance", "status", "registry", "cycles verified (p < 0.05)", "action taken"):
+        low_v = raw_str.lower()
+        if any(k in low_v for k in ("fallback", "skip", "cooldown")):
+            return _badge_html(raw_str, "warn"), "", ""
+        if any(k in low_v for k in ("breach", "fail", "trigger", "error")):
+            return _badge_html(raw_str, "alert"), "", ""
+        if any(k in low_v for k in ("sig.", "updated", "nominal", "both significant", "seasonal", "success", "ok", "healthy", "within threshold")):
+            return _badge_html(raw_str, "good"), "", ""
+        if "retained" in low_v:
+            return _badge_html(raw_str, "info"), "", ""
+        return _badge_html(raw_str, "muted"), "", ""
+
+    if "fit ratio" in col_low:
+        num_m = re.search(r"\d+(?:\.\d+)?", raw_str)
+        if num_m:
+            r_val = float(num_m.group(0))
+            tone = "good" if r_val <= 1.6 else ("warn" if r_val <= 2.5 else "alert")
+            tag = "Balanced" if r_val <= 1.6 else ("Elevated" if r_val <= 2.5 else "High Var")
+            return _badge_html(f"{raw_str} · {tag}", tone), "", ""
+
+    if heat_cols and col_name in heat_cols and isinstance(val, (int, float)):
+        mag = min(1.0, abs(float(val)))
+        alpha = round(0.06 + 0.28 * mag, 3)
+        bg = f"rgba(76, 201, 176, {alpha})" if float(val) >= 0 else f"rgba(244, 91, 105, {alpha})"
+        return f"<strong>{float(val):.3f}</strong>", "aw-num aw-heat", f"background:{bg};"
+
+    if "/" in raw_str and re.search(r"\d", raw_str) and not raw_str.startswith("http"):
+        parts = [p.strip() for p in raw_str.split("/", 1)]
+        if len(parts) == 2 and parts[0] and parts[1]:
+            return (
+                f'<span class="aw-pair"><span class="aw-pair-main">{html.escape(parts[0])}</span>'
+                f'<span class="aw-pair-sep">/</span><span class="aw-pair-sub">{html.escape(parts[1])}</span></span>',
+                "aw-num",
+                "",
+            )
+
+    if isinstance(val, (int, float)):
+        return html.escape(f"{val:,}" if isinstance(val, int) and abs(val) >= 1000 else str(val)), "aw-num", ""
+
+    if compact_text and len(raw_str) > 96:
+        short_s = raw_str[:93] + "…"
+        return f'<span class="aw-wrap" title="{html.escape(raw_str, quote=True)}">{html.escape(short_s)}</span>', "", ""
+
+    cls = "aw-wrap" if len(raw_str) > 28 else ""
+    return html.escape(raw_str), cls, td_style
+
+
+def _render_presentable_table(
+    df: pd.DataFrame,
+    *,
+    heat_cols: set[str] | None = None,
+    bar_cols: set[str] | None = None,
+    winner_col: str | None = None,
+    winner_val: str | None = None,
+    compact_text: bool = False,
+) -> None:
+    """Renders XSS-safe dark/light graded responsive tables across Desktop & Mobile."""
+    if df is None or df.empty:
+        st.info("No records available.")
+        return
+
+    cols = list(df.columns)
+    parts = ['<div class="aw-tbl-wrap"><table class="aw-tbl"><thead><tr>']
+    for col in cols:
+        col_str = str(col)
+        is_num_col = pd.api.types.is_numeric_dtype(df[col]) or (heat_cols and col_str in heat_cols) or (bar_cols and col_str in bar_cols)
+        th_cls = ' class="aw-num"' if is_num_col else ""
+        parts.append(f"<th{th_cls}>{html.escape(col_str)}</th>")
+    parts.append("</tr></thead><tbody>")
+
+    for _, row in df.iterrows():
+        is_win = bool(winner_col and winner_val and str(row.get(winner_col, "")).strip() == str(winner_val).strip())
+        tr_cls = ' class="aw-row-win"' if is_win else ""
+        parts.append(f"<tr{tr_cls}>")
+        for idx, col in enumerate(cols):
+            col_str = str(col)
+            cell_html, td_cls, td_style = _format_table_cell(
+                col_str,
+                row[col],
+                heat_cols=heat_cols,
+                bar_cols=bar_cols,
+                compact_text=compact_text,
+            )
+            if idx == 0 and "aw-lead" not in td_cls:
+                td_cls = f"aw-lead {td_cls}".strip()
+            cls_attr = f' class="{td_cls}"' if td_cls else ""
+            style_attr = f' style="{td_style}"' if td_style else ""
+            label_attr = html.escape(col_str, quote=True)
+            parts.append(f'<td data-label="{label_attr}"{cls_attr}{style_attr}>{cell_html}</td>')
+        parts.append("</tr>")
+
+    parts.append("</tbody></table></div>")
+    st.markdown("".join(parts), unsafe_allow_html=True)
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -326,6 +564,115 @@ st.markdown(
         overflow-x: auto !important;
     }
     .stMarkdown p { overflow-wrap: anywhere; }
+    .aw-tbl-wrap {
+        background: linear-gradient(180deg, #101824 0%, #0B111A 100%);
+        border: 1px solid rgba(148, 163, 184, 0.20);
+        border-radius: 12px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        margin: 0.4rem 0 1.2rem 0;
+        box-shadow: 0 8px 24px rgba(2, 6, 14, 0.38);
+    }
+    .aw-tbl {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.84rem;
+        line-height: 1.42;
+        color: #E2E8F0;
+    }
+    .aw-tbl thead th {
+        background: linear-gradient(180deg, #1C2738 0%, #131C2A 100%);
+        color: #A6B8CE;
+        font-size: 0.71rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.055em;
+        text-align: left;
+        padding: 0.72rem 0.78rem;
+        border-bottom: 1.5px solid rgba(76, 201, 176, 0.42);
+        border-right: 1px solid rgba(148, 163, 184, 0.11);
+        white-space: nowrap;
+    }
+    .aw-tbl thead th:last-child, .aw-tbl tbody td:last-child {
+        border-right: none;
+    }
+    .aw-tbl thead th.aw-num, .aw-tbl tbody td.aw-num {
+        text-align: right;
+    }
+    .aw-tbl tbody tr:nth-child(odd) {
+        background: #0D141F;
+    }
+    .aw-tbl tbody tr:nth-child(even) {
+        background: #131D2C;
+    }
+    .aw-tbl tbody tr:hover {
+        background: rgba(76, 201, 176, 0.08);
+    }
+    .aw-tbl tbody tr.aw-row-win {
+        background: linear-gradient(90deg, rgba(76, 201, 176, 0.14) 0%, rgba(19, 29, 44, 0.92) 100%) !important;
+    }
+    .aw-tbl tbody td {
+        padding: 0.62rem 0.78rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.13);
+        border-right: 1px solid rgba(148, 163, 184, 0.08);
+        font-variant-numeric: tabular-nums;
+        vertical-align: middle;
+        white-space: nowrap;
+    }
+    .aw-tbl tbody tr:last-child td {
+        border-bottom: none;
+    }
+    .aw-tbl tbody td.aw-wrap {
+        white-space: normal;
+        min-width: 150px;
+        max-width: 300px;
+        overflow-wrap: anywhere;
+    }
+    .aw-tbl tbody td.aw-lead {
+        font-weight: 600;
+        color: #F1F5F9;
+    }
+    .aw-metric-cell {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+    }
+    .aw-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        box-shadow: 0 0 6px currentColor;
+    }
+    .aw-badge {
+        display: inline-block;
+        padding: 0.18rem 0.56rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+    }
+    .aw-badge-good { background: rgba(76, 201, 176, 0.14); color: #5CE1C6; border: 1px solid rgba(76, 201, 176, 0.36); }
+    .aw-badge-info { background: rgba(122, 162, 247, 0.14); color: #93B4FA; border: 1px solid rgba(122, 162, 247, 0.34); }
+    .aw-badge-warn { background: rgba(242, 153, 74, 0.15); color: #F5AD69; border: 1px solid rgba(242, 153, 74, 0.36); }
+    .aw-badge-alert { background: rgba(244, 91, 105, 0.16); color: #F87985; border: 1px solid rgba(244, 91, 105, 0.40); }
+    .aw-badge-muted { background: rgba(148, 163, 184, 0.11); color: #94A3B8; border: 1px solid rgba(148, 163, 184, 0.24); }
+    .aw-pair { display: inline-flex; align-items: baseline; gap: 0.28rem; }
+    .aw-pair-main { color: #F1F5F9; font-weight: 600; }
+    .aw-pair-sep { color: #475569; font-size: 0.78rem; }
+    .aw-pair-sub { color: #8B9BB0; font-size: 0.79rem; }
+    .aw-gain { display: flex; flex-direction: column; align-items: flex-end; gap: 0.24rem; min-width: 78px; }
+    .aw-txt-good { color: #5CE1C6; font-weight: 600; }
+    .aw-txt-alert { color: #F87985; font-weight: 600; }
+    .aw-bar-track { width: 76px; height: 5px; background: rgba(148, 163, 184, 0.16); border-radius: 999px; overflow: hidden; }
+    .aw-bar-fill { height: 100%; border-radius: 999px; }
+    .aw-bar-good { background: linear-gradient(90deg, #348E7D 0%, #5CE1C6 100%); }
+    .aw-bar-alert { background: linear-gradient(90deg, #C73E4C 0%, #F87985 100%); }
+    .aw-muted { color: #64748B; }
+    .aw-muted-txt { color: #9FB1C8; font-size: 0.80rem; }
+    .aw-nowrap { white-space: nowrap; }
     @media (max-width: 992px) {
         .block-container { padding: 1.4rem 1rem !important; }
         [data-testid="stHorizontalBlock"] {
@@ -347,6 +694,63 @@ st.markdown(
             flex: 1 1 100% !important;
             min-width: 100% !important;
         }
+        .aw-tbl-wrap {
+            background: transparent;
+            border: none;
+            box-shadow: none;
+            overflow: visible;
+        }
+        .aw-tbl, .aw-tbl tbody {
+            display: block;
+            width: 100%;
+        }
+        .aw-tbl thead {
+            display: none;
+        }
+        .aw-tbl tbody tr {
+            display: block;
+            background: linear-gradient(180deg, #141E2D 0%, #0E1520 100%) !important;
+            border: 1px solid rgba(148, 163, 184, 0.18);
+            border-radius: 10px;
+            margin-bottom: 0.72rem;
+            padding: 0.25rem 0.75rem;
+            box-shadow: 0 4px 12px rgba(2, 6, 14, 0.28);
+        }
+        .aw-tbl tbody tr.aw-row-win {
+            border-color: rgba(76, 201, 176, 0.45);
+        }
+        .aw-tbl tbody td {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.48rem 0;
+            border-right: none;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+            text-align: right !important;
+            white-space: normal;
+            max-width: 100% !important;
+            min-width: 0 !important;
+        }
+        .aw-tbl tbody td::before {
+            content: attr(data-label);
+            font-size: 0.72rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #8B9BB0;
+            text-align: left;
+            flex-shrink: 0;
+        }
+        .aw-tbl tbody td:first-child {
+            border-bottom: 1px solid rgba(76, 201, 176, 0.25);
+            padding: 0.55rem 0;
+            font-size: 0.90rem;
+        }
+        .aw-tbl tbody td:last-child {
+            border-bottom: none;
+        }
+        .aw-gain { align-items: flex-end; }
     }
     </style>
     """,
@@ -576,10 +980,10 @@ with tab_models:
                     "Excluded Imputed": d.get("excluded_imputed_targets", 0),
                     "Registry": "Updated" if d.get("replaced_registry") else "Retained",
                 })
-            st.dataframe(pd.DataFrame(rows_acc), width="stretch", hide_index=True)
+            _render_presentable_table(pd.DataFrame(rows_acc), bar_cols={"Improvement"})
 
             st.markdown("**Validation Diagnostics, Significance & Coverage Audit**")
-            st.dataframe(pd.DataFrame(rows_diag), width="stretch", hide_index=True)
+            _render_presentable_table(pd.DataFrame(rows_diag))
 
             st.divider()
             sel_m = st.selectbox("Inspect 4-Family Model Breakdown & Horizon Progression for Metric:", list(report.keys()), key="model_breakdown_m")
@@ -595,7 +999,8 @@ with tab_models:
                 })
                 ordered_cols = [c for c in ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²", "Adjusted R²"] if c in fam_df.columns]
                 st.markdown(f"**4-Family Model Comparison ({sel_m.upper()})**")
-                st.dataframe(fam_df[ordered_cols], width="stretch", hide_index=True)
+                best_fam = fam_df.loc[fam_df["Validation RMSE"].astype(float).idxmin(), "Model Family"] if not fam_df.empty else None
+                _render_presentable_table(fam_df[ordered_cols], winner_col="Model Family", winner_val=str(best_fam) if best_fam else None)
 
             anchor_file = os.path.join(CACHE_DIR, "models", "horizon_anchors.joblib")
             if sel_m and os.path.exists(anchor_file):
@@ -630,7 +1035,7 @@ with tab_models:
                 })
                 if len(h_rows) > 1:
                     st.markdown(f"**Multi-Horizon Forecast Error Progression ({sel_m.upper()}: +1h to +24h)**")
-                    st.dataframe(pd.DataFrame(h_rows), width="stretch", hide_index=True)
+                    _render_presentable_table(pd.DataFrame(h_rows), bar_cols={"Test Gain vs Naive"}, winner_col="Horizon", winner_val="+24h")
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
     else:
@@ -642,7 +1047,7 @@ with tab_xai:
         df_eda = _load_eda_dataset()
 
         st.markdown("**1. Five-Number Summary, IQR & Skewness (All 6 Metrics)**")
-        st.dataframe(compute_summary_statistics(df_eda), width="stretch")
+        _render_presentable_table(compute_summary_statistics(df_eda).reset_index().rename(columns={"index": "Metric"}))
 
         st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
         corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
@@ -772,23 +1177,6 @@ with tab_xai:
                 _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_m.upper()})", height=360, bottom_margin=56)
                 _render_chart(fig_dep)
 
-        _METRIC_COLORS = {
-            "temperature": "#F2994A",
-            "humidity": "#7AA2F7",
-            "aqi": "#EAB308",
-            "uv_index": "#F45B69",
-            "wind_speed": "#4CC9B0",
-            "precipitation": "#5B9BD5",
-        }
-        _METRIC_LABELS = {
-            "temperature": "Temp (°C)",
-            "humidity": "Humidity (%)",
-            "aqi": "US AQI",
-            "uv_index": "UV Index",
-            "wind_speed": "Wind (m/s)",
-            "precipitation": "Precip (mm)",
-        }
-
         def _plot_6metric_grid(df_grid: pd.DataFrame, x_title: str, chart_title: str) -> go.Figure:
             cols = [c for c in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation") if c in df_grid.columns]
             fig = make_subplots(
@@ -831,10 +1219,14 @@ with tab_xai:
         fig_acf = px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", color_discrete_map=_METRIC_COLORS)
         _style_plotly_fig(fig_acf, title="Autocorrelation (ACF) at 1h..48h Lags", height=380, bottom_margin=64)
         _render_chart(fig_acf)
-        st.dataframe(acf_df, width="stretch", hide_index=True)
+        acf_view = acf_df.rename(columns=_METRIC_LABELS)
+        _render_presentable_table(
+            acf_view,
+            heat_cols={c for c in _METRIC_LABELS.values() if c in acf_view.columns},
+        )
 
         st.markdown("**5d. Seasonal & Diurnal Hypothesis Tests (One-Way ANOVA F & Kruskal-Wallis H)**")
-        st.dataframe(compute_variance_tests(df_eda), width="stretch", hide_index=True)
+        _render_presentable_table(compute_variance_tests(df_eda))
 
         with st.expander("Read-Only Historical SQLite Views Explorer (`weather_history_view` & `monthly_weather_summary`)"):
             preset_label = st.selectbox(
@@ -850,7 +1242,7 @@ with tab_xai:
             )
             try:
                 sql_df = run_readonly_sql_analytics(df_eda, sql_input)
-                st.dataframe(sql_df, width="stretch", hide_index=True)
+                _render_presentable_table(sql_df.rename(columns={c: _LEDGER_COL_MAP.get(c, c.replace("_", " ").title()) for c in sql_df.columns}))
             except ValueError as sql_err:
                 st.warning(f"Blocked non-SELECT query: {sql_err}")
 
@@ -898,7 +1290,8 @@ def _render_ledger_section(
         df_view = pd.DataFrame(flat)
     else:
         df_view = pd.DataFrame(ordered)
-    st.dataframe(df_view, width="stretch", hide_index=True)
+    df_view = df_view.rename(columns={c: _LEDGER_COL_MAP.get(c, str(c)) for c in df_view.columns})
+    _render_presentable_table(df_view, compact_text=True)
     return records
 
 
@@ -922,7 +1315,7 @@ with tab_obs:
             st.error(f"**Team Alert Dispatched:** {state['team_drift_alert']}")
         if state.get("drift_breakdown"):
             st.markdown("**5-Metric KS Statistical Surveillance (7d Live vs 30d Baseline)**")
-            st.dataframe(pd.DataFrame(state["drift_breakdown"]), width="stretch", hide_index=True)
+            _render_presentable_table(pd.DataFrame(state["drift_breakdown"]))
 
         if "sim_feedback" in st.session_state:
             st.info(st.session_state.pop("sim_feedback"))

@@ -454,7 +454,7 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
     hum = max(35.0, min(90.0, 70.0 - (temp - 24.0) * 2.5 + random.uniform(-2, 2)))
     wind_spd = round(random.gauss(5.2, 1.2), 1)
     wind_deg = round(random.uniform(210, 270), 1) # Southwest sea breeze
-    precip = round(random.exponential(1.0) if random.random() < 0.05 else 0.0, 2)
+    precip = round(random.expovariate(1.0) if random.random() < 0.05 else 0.0, 2)
     uv_val = max(0.0, round(9.0 * max(0.0, math.sin((hour - 6) * math.pi / 12)) + random.uniform(-0.3, 0.3), 1))
 
     return {
