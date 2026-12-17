@@ -75,8 +75,6 @@ from eda import (
     compute_monthly_seasonality,
     get_monthly_boxplot_frame,
     compute_autocorrelation_profile,
-    SQL_PRESET_QUERIES,
-    run_readonly_sql_analytics,
 )
 from utils import (
     TARGET_CITY,
@@ -197,18 +195,6 @@ _LEDGER_COL_MAP = {
     "precipitation": "Precip (mm)",
     "rain_probability": "Rain (%)",
     "error": "Error Detail",
-    "ny_local_ts": "NY Time",
-    "ny_season": "Season",
-    "month": "Month",
-    "hours": "Hours",
-    "avg_temp_c": "Avg Temp (°C)",
-    "avg_humidity_pct": "Avg Humidity (%)",
-    "avg_aqi": "Avg AQI",
-    "max_aqi": "Peak AQI",
-    "avg_wind_ms": "Avg Wind (m/s)",
-    "rainy_hours": "Rainy Hours",
-    "aqi_tier": "AQI Tier",
-    "sky_state": "Condition",
 }
 
 
@@ -264,7 +250,7 @@ def _format_table_cell(
         tone = "good" if "report" in raw_str.lower() else ("info" if "alert" in raw_str.lower() else "warn")
         return _badge_html(raw_str, tone), "", ""
 
-    if col_low in ("time (pkt)", "timestamp", "ny time", "ny_local_ts"):
+    if col_low in ("time (pkt)", "timestamp"):
         return html.escape(_fmt_ts_compact(raw_str)), "aw-nowrap aw-muted-txt", ""
 
     if col_low in ("champion model", "model family", "model"):
@@ -768,7 +754,7 @@ col_h1, col_h2 = st.columns([3.2, 1])
 with col_h1:
     st.title("AgentWeather — New York")
     st.caption(
-        f"New York, NY ({TARGET_LAT}° N, {TARGET_LON}° W)  |  2-Year Open-Meteo Archive & Live Sensors  |  Display Timezone: PKT (UTC+5)"
+        f"New York, NY ({TARGET_LAT}° N, {TARGET_LON}° W) · Live & 2-Year History · PKT (UTC+5)"
     )
 with col_h2:
     st.metric("Local Clock (PKT)", pkt_now.strftime("%I:%M %p"), delta=pkt_now.strftime("%d %b %Y"), delta_color="off")
@@ -819,12 +805,12 @@ k4, k5, k6 = st.columns(3)
 aqi_val = forecast.get("aqi", 40)
 aqi_label = "Good" if aqi_val <= 50 else "Moderate" if aqi_val <= 100 else "Unhealthy (Sensitive)" if aqi_val <= 150 else "Hazardous"
 k1.metric("Air Quality Index (AQI)", f"{aqi_val:.0f}", delta=aqi_label, delta_color="inverse")
-k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C", delta="24h Horizon", delta_color="off")
-k3.metric("Precipitation & Rain Prob.", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain Chance", delta_color="off")
+k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C", delta="24h Forecast", delta_color="off")
+k3.metric("Precipitation & Rain", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain Chance", delta_color="off")
 
-k4.metric("Relative Humidity", f"{forecast.get('humidity', 60):.0f} %", delta="Atmospheric Moisture", delta_color="off")
-k5.metric("UV Solar Index", f"{forecast.get('uv_index', 2.0):.1f}", delta="Solar Exposure", delta_color="off")
-k6.metric("Wind Speed & Direction", f"{forecast.get('wind_speed', 4.0):.1f} m/s", delta=f"{forecast.get('wind_deg', 270):.0f}° Vector", delta_color="off")
+k4.metric("Relative Humidity", f"{forecast.get('humidity', 60):.0f} %", delta="Moisture Level", delta_color="off")
+k5.metric("UV Index", f"{forecast.get('uv_index', 2.0):.1f}", delta="Solar Exposure", delta_color="off")
+k6.metric("Wind Speed", f"{forecast.get('wind_speed', 4.0):.1f} m/s", delta=f"{forecast.get('wind_deg', 270):.0f}° Direction", delta_color="off")
 
 st.divider()
 
@@ -839,7 +825,7 @@ tab_main, tab_models, tab_xai, tab_obs = st.tabs([
 with tab_main:
     try:
         st.markdown(_strip_ui_emojis(state.get("weather_report", "Report pending...")))
-        st.caption(f"Structured Schema Verified  |  Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
+        st.caption(f"Report Quality Score: **{state.get('report_quality_score', 100)}/100**")
 
         st.divider()
         st.markdown("### Hazard Alerts & Agent Activity")
@@ -851,16 +837,14 @@ with tab_main:
                 drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
                 st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
         else:
-            st.success("No environmental hazards triggered across all 6 metrics.")
+            st.success("No hazards triggered across all 6 metrics.")
         agent_logs = state.get("agent_logs", [])
         node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
         if node_names:
-            st.caption(f"**Executed Pipeline Nodes:** `{node_names}`")
+            st.caption(f"**Pipeline Nodes:** `{node_names}`")
 
         st.divider()
-        st.subheader("24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
-        if state.get("serving_source"):
-            st.caption(f"Trajectory Engine: `{state['serving_source']}`")
+        st.subheader("24-Hour Hourly Forecast (PKT)")
         if not df_traj.empty:
             hour_ticks = [
                 h for h in df_traj["hour_offset"]
@@ -879,7 +863,7 @@ with tab_main:
                 yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False, automargin=True),
                 hovermode="x unified",
             )
-            _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity", height=340, bottom_margin=58, right_margin=48)
+            _style_plotly_fig(fig_t, title="Temperature & Humidity (±RMSE)", height=340, bottom_margin=58, right_margin=48)
             _render_chart(fig_t)
 
             fig_a = go.Figure()
@@ -888,7 +872,7 @@ with tab_main:
                 fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(234,179,8,0.16)", name="AQI ±1 RMSE"))
             fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#EAB308", width=2.5), marker=dict(size=5)))
             fig_a.update_layout(xaxis=dict(tickvals=hour_ticks, tickangle=0), yaxis=dict(title="US AQI"), hovermode="x unified")
-            _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)", height=330, bottom_margin=58)
+            _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE)", height=330, bottom_margin=58)
             _render_chart(fig_a)
 
             fig_w = px.bar(df_traj, x="hour_offset", y="wind_speed", color_discrete_sequence=["#4CC9B0"])
@@ -898,12 +882,12 @@ with tab_main:
 
             fig_uv = px.line(df_traj, x="hour_offset", y="uv_index", markers=True, color_discrete_sequence=["#F45B69"])
             fig_uv.update_traces(line=dict(width=2.5), marker=dict(size=5))
-            fig_uv.update_layout(xaxis=dict(title="Forecast Horizon (NY Local Daylight)", tickvals=hour_ticks, tickangle=0), yaxis=dict(title="UV Index"), hovermode="x unified")
-            _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)", height=310, bottom_margin=50)
+            fig_uv.update_layout(xaxis=dict(title="Forecast Horizon (PKT)", tickvals=hour_ticks, tickangle=0), yaxis=dict(title="UV Index"), hovermode="x unified")
+            _style_plotly_fig(fig_uv, title="UV Index", height=310, bottom_margin=50)
             _render_chart(fig_uv)
 
-        with st.expander("Weather Copilot — Ask About Forecasts, SHAP Drivers & Telemetry", expanded=False):
-            st.caption("Bounded LangChain tool-calling assistant grounded in live forecasts, local SHAP attributions, tournament metrics, and SQLite views.")
+        with st.expander("Weather Copilot — Forecasts, SHAP & Drift", expanded=False):
+            st.caption("Ask about 24h forecasts, SHAP drivers, model benchmarks, or drift.")
             chat_hist = st.session_state.setdefault("copilot_history", [])
             qc1, qc2, qc3 = st.columns(3)
             preset_q = None
@@ -911,12 +895,12 @@ with tab_main:
                 preset_q = "Why did the model predict today's New York temperature based on SHAP?"
             if qc2.button("Compare champion models", width="stretch"):
                 preset_q = "Compare champion model RMSE vs 24h Naive baseline across all 6 metrics."
-            if qc3.button("48h telemetry & drift summary", width="stretch"):
+            if qc3.button("48h weather & drift summary", width="stretch"):
                 preset_q = "Summarize New York weather over the last 48 hours and current drift status."
 
             with st.form("copilot_query_form", clear_on_submit=True):
-                user_q = st.text_input("Ask a question about New York weather, SHAP drivers, models, or drift:", placeholder="e.g., What drives AQI forecasts right now?")
-                submitted = st.form_submit_button("Ask AgentWeather Copilot", type="primary", width="stretch")
+                user_q = st.text_input("Ask a question about forecasts, SHAP drivers, models, or drift:", placeholder="e.g., What drives AQI forecasts right now?")
+                submitted = st.form_submit_button("Ask Copilot", type="primary", width="stretch")
 
             raw_q = preset_q or (user_q.strip() if submitted and user_q.strip() else None)
             active_q = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(raw_q or ""))).replace("<", "&lt;").replace(">", "&gt;").strip()[:400] if raw_q else None
@@ -947,8 +931,8 @@ with tab_main:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
 with tab_models:
-    st.subheader("4-Family Model Tournament vs. 24h Naive Baseline")
-    st.caption("One Model Per Metric  |  Chronological Split: 70% Train / 15% Validation / 15% Test  |  T+24h Exact Targets (Imputed Targets Excluded)  |  Statistical, Classical ML, Deep Learning, Ensemble")
+    st.subheader("Model Comparison vs. 24h Naive Baseline")
+    st.caption("70% Train / 15% Validation / 15% Test  |  24h Forecast Horizon")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     if os.path.exists(report_file):
         try:
@@ -987,11 +971,11 @@ with tab_models:
                 })
             _render_presentable_table(pd.DataFrame(rows_acc), bar_cols={"Improvement"})
 
-            st.markdown("**Validation Diagnostics, Significance & Coverage Audit**")
+            st.markdown("**Validation Diagnostics & Significance**")
             _render_presentable_table(pd.DataFrame(rows_diag))
 
             st.divider()
-            sel_m = st.selectbox("Inspect 4-Family Model Breakdown & Horizon Progression for Metric:", list(report.keys()), key="model_breakdown_m")
+            sel_m = st.selectbox("Select Metric for Detailed Breakdown:", list(report.keys()), key="model_breakdown_m")
             if sel_m and "all_families" in report[sel_m]:
                 fam_map = dict(report[sel_m]["all_families"])
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
@@ -1003,7 +987,7 @@ with tab_models:
                     "adj_r2": "Adjusted R²",
                 })
                 ordered_cols = [c for c in ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²", "Adjusted R²"] if c in fam_df.columns]
-                st.markdown(f"**4-Family Model Comparison ({sel_m.upper()})**")
+                st.markdown(f"**Model Family Breakdown ({sel_m.upper()})**")
                 best_fam = fam_df.loc[fam_df["Validation RMSE"].astype(float).idxmin(), "Model Family"] if not fam_df.empty else None
                 _render_presentable_table(fam_df[ordered_cols], winner_col="Model Family", winner_val=str(best_fam) if best_fam else None)
 
@@ -1039,7 +1023,7 @@ with tab_models:
                     "Test Gain vs Naive": f"+{d_sel.get('improvement_pct', 0.0)}% (Val)",
                 })
                 if len(h_rows) > 1:
-                    st.markdown(f"**Multi-Horizon Forecast Error Progression ({sel_m.upper()}: +1h to +24h)**")
+                    st.markdown(f"**Hourly Error Progression ({sel_m.upper()}: +1h to +24h)**")
                     _render_presentable_table(pd.DataFrame(h_rows), bar_cols={"Test Gain vs Naive"}, winner_col="Horizon", winner_val="+24h")
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
@@ -1047,15 +1031,15 @@ with tab_models:
         st.info("Run `python training_pipeline.py` to generate benchmarks.")
 
 with tab_xai:
-    st.subheader("Exploratory Data Analysis & SHAP Explainability (2-Year Dataset)")
+    st.subheader("EDA & SHAP Explainability (2-Year History)")
     try:
         df_eda = _load_eda_dataset()
 
-        st.markdown("**1. Five-Number Summary, IQR & Skewness (All 6 Metrics)**")
+        st.markdown("**1. Summary Statistics (All 6 Metrics)**")
         _render_presentable_table(compute_summary_statistics(df_eda).reset_index().rename(columns={"index": "Metric"}))
 
-        st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
-        corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
+        st.markdown("**2. Feature Correlation Matrix**")
+        corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank)"], horizontal=True, label_visibility="collapsed", key="corr_method")
         corr_mode = "spearman" if "Spearman" in corr_choice else "pearson"
         fig_corr = px.imshow(
             compute_correlation_matrix(df_eda, method=corr_mode),
@@ -1065,10 +1049,9 @@ with tab_xai:
         )
         _style_plotly_fig(fig_corr, title=f"{corr_mode.title()} Correlation Matrix", height=440, bottom_margin=56)
         _render_chart(fig_corr)
-        st.caption("Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
 
         st.divider()
-        dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
+        dist_m = st.selectbox("3. Historical Distribution & Monthly Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
         fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
         _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}", height=360, bottom_margin=52)
         _render_chart(fig_hist)
@@ -1212,13 +1195,13 @@ with tab_xai:
             return fig
 
         st.divider()
-        st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics, Native Units)**")
-        _render_chart(_plot_6metric_grid(compute_diurnal_profiles(df_eda), "NY Hour (0-23)", "NY Diurnal Cycle Across 6 Metrics"))
+        st.markdown("**5a. Hourly Diurnal Profiles (New York Time)**")
+        _render_chart(_plot_6metric_grid(compute_diurnal_profiles(df_eda), "Hour (0-23)", "Diurnal Cycle Across 6 Metrics"))
 
-        st.markdown("**5b. 12-Month Seasonal Profiles (New York, Native Units)**")
-        _render_chart(_plot_6metric_grid(compute_monthly_seasonality(df_eda), "Month (1-12)", "12-Month Seasonality Across 6 Metrics"))
+        st.markdown("**5b. Monthly Seasonal Profiles (All 6 Metrics)**")
+        _render_chart(_plot_6metric_grid(compute_monthly_seasonality(df_eda), "Month (1-12)", "Seasonal Cycle Across 6 Metrics"))
 
-        st.markdown("**5c. Temporal Autocorrelation (ACF) Across Forecast Lags**")
+        st.markdown("**5c. Lag Autocorrelation (1h to 48h)**")
         acf_df = compute_autocorrelation_profile(df_eda)
         acf_melt = acf_df.melt(id_vars="Lag", var_name="Metric", value_name="Autocorrelation")
         fig_acf = px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", color_discrete_map=_METRIC_COLORS)
@@ -1230,41 +1213,21 @@ with tab_xai:
             heat_cols={c for c in _METRIC_LABELS.values() if c in acf_view.columns},
         )
 
-        st.markdown("**5d. Seasonal & Diurnal Hypothesis Tests (One-Way ANOVA F & Kruskal-Wallis H)**")
+        st.markdown("**5d. Seasonal & Diurnal Significance Tests (ANOVA F & Kruskal-Wallis H)**")
         _render_presentable_table(compute_variance_tests(df_eda))
 
-        with st.expander("Read-Only Historical SQLite Views Explorer (`weather_history_view` & `monthly_weather_summary`)"):
-            preset_label = st.selectbox(
-                "Preset Analytical SQL Query:",
-                list(SQL_PRESET_QUERIES.keys()),
-                key="sql_preset_choice",
-            )
-            sql_input = st.text_area(
-                "SQL Query (Read-only SELECT / WITH over 2-year NY hourly views):",
-                value=SQL_PRESET_QUERIES[preset_label],
-                height=88,
-                key="sql_query_editor",
-            )
-            try:
-                sql_df = run_readonly_sql_analytics(df_eda, sql_input)
-                _render_presentable_table(sql_df.rename(columns={c: _LEDGER_COL_MAP.get(c, c.replace("_", " ").title()) for c in sql_df.columns}))
-            except ValueError as sql_err:
-                st.warning(f"Blocked non-SELECT query: {sql_err}")
-
         st.divider()
-        st.markdown("**6. Data Alignment & Tiered Imputation Peak Validation**")
+        st.markdown("**6. Data Quality & Imputation Validation**")
         val_imp = _load_imputation_validation(df_eda)
         imputed_rows = int(df_eda["is_imputed"].sum()) if "is_imputed" in df_eda.columns else 0
         q1, q2 = st.columns(2)
         q3, q4 = st.columns(2)
         q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", delta=f"{imputed_rows} imputed (excluded)", delta_color="off")
-        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear baseline: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
+        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
         q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", delta=f"MAE: {val_imp['medium_aqi_mae']}", delta_color="off")
-        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", delta=f"Near-alert: {val_imp['peak_near_alert_recall_pct']}% | Bias: {val_imp['peak_mean_bias']}", delta_color="off")
-        parity_status = "Verified (Zero Training-Serving Skew)" if state.get("schema_verified", True) else "Schema Mismatch"
+        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", delta=f"Near-alert: {val_imp['peak_near_alert_recall_pct']}%", delta_color="off")
         st.caption(
-            f"**Feature Store & Lineage:** `Hopsworks agent_weather_features:v5 (HUDI Offline + RonDB Online)` | "
-            f"**Training-Serving Parity:** `{parity_status}` ({state.get('feature_count', 30)} shared engineered features)"
+            f"**Feature Store:** Hopsworks `agent_weather_features` · {state.get('feature_count', 30)} Engineered Features"
         )
     except Exception as e:
         st.warning(f"EDA/SHAP display paused: {sanitize_error(e)}")
@@ -1302,7 +1265,7 @@ def _render_ledger_section(
 
 with tab_obs:
     try:
-        st.subheader("Drift Surveillance, Agent Calls & Failure Logs")
+        st.subheader("Drift Monitoring, Agent Calls & Failure Logs")
         d1, d2, d3 = st.columns(3)
         ks_p = state.get("data_drift_pvalue")
         ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Limit < 0.65"
@@ -1319,15 +1282,15 @@ with tab_obs:
         if state.get("team_drift_alert"):
             st.error(f"**Team Alert Dispatched:** {state['team_drift_alert']}")
         if state.get("drift_breakdown"):
-            st.markdown("**5-Metric KS Statistical Surveillance (7d Live vs 30d Baseline)**")
+            st.markdown("**Feature Drift Breakdown (7d Live vs 30d Baseline)**")
             _render_presentable_table(pd.DataFrame(state["drift_breakdown"]))
 
         if "sim_feedback" in st.session_state:
             st.info(st.session_state.pop("sim_feedback"))
 
-        with st.expander("Verification & Failure Simulation Lab (Alerts, Drift & LLM Fallback)"):
+        with st.expander("Simulation Lab (Alerts, Drift & Fallback)"):
             st.caption(
-                "Controlled triggers to verify fail-safe fallbacks and logging without altering production schedules or API keys."
+                "Run safe test triggers to verify alerts, drift detection, and fallback logging."
             )
             b1, b2 = st.columns(2)
             b3, b4 = st.columns(2)
@@ -1391,16 +1354,16 @@ with tab_obs:
                 st.rerun()
 
         st.divider()
-        _render_ledger_section("Drift Log (`drift_log.jsonl` + Cloud)", "drift_log", DRIFT_LOG_FILE, limit=8)
-        _render_ledger_section("Agent Call Log (`agent_calls.jsonl` + Cloud)", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
-        _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl` + Cloud)", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
+        _render_ledger_section("Drift Events Log", "drift_log", DRIFT_LOG_FILE, limit=8)
+        _render_ledger_section("Agent Call Log", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
+        _render_ledger_section("Forecast Ledger", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
         _render_ledger_section(
-            "Failed Agent Calls (`failure_log.jsonl` + Cloud)",
+            "Failed Agent Calls",
             "failure_log",
             FAILURE_LOG_FILE,
             limit=8,
-            empty_msg="Zero failed agent calls recorded (use Verification Lab above to test fallback).",
-            alert_prefix="failed call(s) logged (Fallback handled safely).",
+            empty_msg="No failed agent calls recorded.",
+            alert_prefix="failed call(s) logged (Fallback active).",
         )
     except Exception as e:
         st.warning(f"Observability tab encountered a recoverable error: {sanitize_error(e)}")

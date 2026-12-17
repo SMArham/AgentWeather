@@ -31,9 +31,9 @@ from feature_pipeline import (
 from graph import run_agentweather_graph
 from alert_agent import _rule_based_alerts
 from weather_report_agent import _deterministic_report
-from copilot_agent import ask_agentweather_copilot, query_historical_sql_tool
+from copilot_agent import ask_agentweather_copilot, get_seasonal_summary_tool
 from explainability import compute_shap_importance, compute_local_shap_explanation, compute_shap_full_bundle
-from eda import compute_summary_statistics, compute_correlation_matrix, compute_variance_tests, run_readonly_sql_analytics
+from eda import compute_summary_statistics, compute_correlation_matrix, compute_variance_tests, compute_monthly_seasonality
 
 
 def test_live_data_ingestion():
@@ -232,19 +232,9 @@ def test_tiered_imputation_and_peak_validation():
     vt_df = compute_variance_tests(df)
     assert len(vt_df) == 6 and vt_df.loc[vt_df["Metric"] == "TEMPERATURE", "Cycles Verified (p < 0.05)"].iloc[0].startswith("✅"), f"Seasonal/diurnal ANOVA test failed: {vt_df}"
 
-    # Verify read-only SQLite historical views & injection protection
-    sql_ok = run_readonly_sql_analytics(df, "SELECT month, ny_season, avg_temp_c FROM monthly_weather_summary ORDER BY month;")
-    assert len(sql_ok) == 12 and "avg_temp_c" in sql_ok.columns, f"SQLite monthly view query failed: {sql_ok}"
-    try:
-        run_readonly_sql_analytics(df, "DROP TABLE weather_history;")
-        raise AssertionError("Read-only SQL guard failed to reject DROP TABLE!")
-    except ValueError:
-        pass
-    try:
-        run_readonly_sql_analytics(df, "SELECT " + ("1, " * 700) + "1;")
-        raise AssertionError("SQL length guard failed to reject oversized query!")
-    except ValueError:
-        pass
+    # Verify monthly seasonal aggregation covers all 12 months cleanly
+    monthly_df = compute_monthly_seasonality(df)
+    assert len(monthly_df) == 12 and "temperature" in monthly_df.columns, f"Monthly seasonality check failed: {monthly_df}"
     print(
         f"  ✓ Tiered Imputation & Peak Validation passed! "
         f"1-3h Log-AQI RMSE={val_metrics['short_aqi_log_rmse']} (Linear={val_metrics['short_aqi_linear_rmse']}), "
@@ -266,17 +256,17 @@ def test_tool_calling_copilot():
     assert offline_shap["used_llm"] is False and "get_shap_explainability_tool" in offline_shap["tools_used"], "Offline SHAP copilot fallback failed!"
     offline_models = ask_agentweather_copilot("Which champion model won RMSE benchmark?", state=sample_state, skip_llm=True)
     assert "get_model_tournament_tool" in offline_models["tools_used"] and "RMSE" in offline_models["answer"], "Offline benchmark copilot fallback failed!"
-    offline_sql = ask_agentweather_copilot("  <script>alert(1)</script> Show monthly   historical SQL weather summary  ", state=sample_state, skip_llm=True)
-    assert "query_historical_sql_tool" in offline_sql["tools_used"], "Offline SQL copilot routing failed!"
-    sql_guard = query_historical_sql_tool.invoke({"sql_query": "DROP TABLE weather_history;"})
-    assert "error" in sql_guard.lower(), "Copilot SQL tool did not block destructive SQL!"
+    offline_seasonal = ask_agentweather_copilot("  <script>alert(1)</script> Show monthly   seasonal weather summary  ", state=sample_state, skip_llm=True)
+    assert "get_seasonal_summary_tool" in offline_seasonal["tools_used"], "Offline seasonal copilot routing failed!"
+    seasonal_res = get_seasonal_summary_tool.invoke({"metric": "temperature"})
+    assert "monthly_averages" in seasonal_res, "Seasonal summary tool returned unexpected schema!"
 
     # Verify ContextVar session isolation (simulated state must never bleed into subsequent state=None request)
     sim_only_state = {"forecast": {"temperature": 39.9, "aqi": 299.0}, "alerts": [{"metric": "AQI"}], "drift_detected": True}
     ask_agentweather_copilot("Summarize current forecast", state=sim_only_state, skip_llm=True)
     isolated_next = ask_agentweather_copilot("Summarize current forecast", state=None, skip_llm=True)
     assert "39.9" not in isolated_next["answer"] and "299.0" not in isolated_next["answer"], "Copilot ContextVar isolation leaked prior state!"
-    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool, ContextVar isolation & SQL fallbacks passed!")
+    print(f"  ✓ Copilot verified (used_llm={live_res['used_llm']}, tools={live_res['tools_used']}) + offline tool & ContextVar isolation passed!")
 
 
 if __name__ == "__main__":

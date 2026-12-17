@@ -16,7 +16,7 @@ from langchain_core.tools import tool
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
 import importlib
 from explainability import compute_shap_full_bundle
-from eda import get_eda_dataset, run_readonly_sql_analytics
+from eda import get_eda_dataset, compute_monthly_seasonality, compute_summary_statistics
 import utils as _utils
 from utils import (
     CACHE_DIR,
@@ -168,16 +168,21 @@ def query_telemetry_and_drift_tool(hours: int = 48) -> str:
 
 
 @tool
-def query_historical_sql_tool(sql_query: str = "SELECT month, ny_season, hours, avg_temp_c, avg_aqi, max_aqi, rainy_hours FROM monthly_weather_summary ORDER BY month;") -> str:
-    """Runs read-only SQLite SELECT queries over 2-year New York tables/views (`weather_history`, `weather_history_view`, `monthly_weather_summary`)."""
+def get_seasonal_summary_tool(metric: str = "all") -> str:
+    """Returns 12-month seasonal averages and 2-year summary statistics for New York metrics."""
     hydrate_cache_from_bootstrap(include_models=False)
     try:
         df = get_eda_dataset()
-        res = run_readonly_sql_analytics(df, sql_query)
+        monthly = compute_monthly_seasonality(df)
+        stats = compute_summary_statistics(df)
+        clean_metric = str(metric or "all").strip().lower()
+        if clean_metric != "all" and clean_metric in monthly.columns:
+            monthly = monthly[[clean_metric]]
+            stats = stats.loc[[clean_metric]] if clean_metric in stats.index else stats
+        month_rows = [{"month": int(idx), **row.to_dict()} for idx, row in monthly.iterrows()]
         return json.dumps({
-            "row_count": len(res),
-            "columns": list(res.columns),
-            "rows": res.head(25).to_dict(orient="records"),
+            "monthly_averages": month_rows,
+            "summary_stats": stats.to_dict(orient="index"),
         })
     except Exception as e:
         return json.dumps({"error": sanitize_error(e)})
@@ -188,7 +193,7 @@ COPILOT_TOOLS = [
     get_shap_explainability_tool,
     get_model_tournament_tool,
     query_telemetry_and_drift_tool,
-    query_historical_sql_tool,
+    get_seasonal_summary_tool,
 ]
 _TOOL_MAP = {t.name: t for t in COPILOT_TOOLS}
 
@@ -225,12 +230,13 @@ def _deterministic_copilot_reply(question: str) -> Dict[str, Any]:
         top_lines = "; ".join(f"{m.upper()}: {v['champion_model']} (Val RMSE {v['val_rmse']} vs Naive {v['naive_val_rmse']})" for m, v in list(mt.items())[:6])
         parts.append(f"**Model Benchmarks:** {top_lines}")
         matched_extra = True
-    if any(k in q for k in ("sql", "view", "monthly", "season", "summary")):
-        tools_used.append("query_historical_sql_tool")
-        sq = json.loads(query_historical_sql_tool.invoke({}))
+    if any(k in q for k in ("monthly", "season", "summary", "climate", "annual")):
+        tools_used.append("get_seasonal_summary_tool")
+        sq = json.loads(get_seasonal_summary_tool.invoke({"metric": "all"}))
+        rows = sq.get("monthly_averages", [])
         parts.append(
-            f"**Historical SQL Summary ({sq.get('row_count', 0)} monthly groups):** "
-            + "; ".join(f"M{r['month']} ({r['ny_season']}): {r['avg_temp_c']}°C, AQI {r['avg_aqi']}" for r in sq.get("rows", [])[:4])
+            f"**Monthly Seasonal Summary ({len(rows)} months):** "
+            + "; ".join(f"M{r['month']}: {r.get('temperature', '-')}°C, AQI {r.get('aqi', '-')}" for r in rows[:4])
         )
         matched_extra = True
     if not matched_extra or any(k in q for k in ("drift", "telemetry", "history", "48", "hour")):
