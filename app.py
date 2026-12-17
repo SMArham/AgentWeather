@@ -106,8 +106,8 @@ def _style_plotly_fig(fig: go.Figure, title: str = "", height: int | None = None
         "title_font": dict(size=14, color="#EDF2F7"),
         "xaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
         "yaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
-        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)"),
-        "margin": dict(t=52, b=28, l=42, r=20),
+        "legend": dict(orientation="h", yanchor="top", y=-0.20, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
+        "margin": dict(t=48, b=62, l=44, r=44),
     }
     if title:
         layout_kwargs["title"] = title
@@ -292,7 +292,7 @@ with col_h1:
         f"New York, NY ({TARGET_LAT}° N, {TARGET_LON}° W)  |  2-Year Open-Meteo Archive & Live Sensors  |  Display Timezone: PKT (UTC+5)"
     )
 with col_h2:
-    st.metric("Local Clock (PKT)", pkt_now.strftime("%I:%M %p"), pkt_now.strftime("%d %b %Y"))
+    st.metric("Local Clock (PKT)", pkt_now.strftime("%I:%M %p"), delta=pkt_now.strftime("%d %b %Y"), delta_color="off")
 
 # Sidebar Status & Controls
 st.sidebar.header("Pipeline Controls")
@@ -311,7 +311,7 @@ elif refresh_btn:
     if not allowed:
         st.sidebar.warning(msg)
     else:
-        with st.spinner("Running LangGraph Pipeline (Forecast ➔ Alert ➔ Weather Report ➔ Drift)..."):
+        with st.spinner("Running LangGraph Pipeline (Forecast -> Alert -> Weather Report -> Drift)..."):
             try:
                 _get_shared_agent_state.clear()
                 st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
@@ -340,12 +340,12 @@ k4, k5, k6 = st.columns(3)
 aqi_val = forecast.get("aqi", 40)
 aqi_label = "Good" if aqi_val <= 50 else "Moderate" if aqi_val <= 100 else "Unhealthy (Sensitive)" if aqi_val <= 150 else "Hazardous"
 k1.metric("Air Quality Index (AQI)", f"{aqi_val:.0f}", delta=aqi_label, delta_color="inverse")
-k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C", "24h Horizon")
-k3.metric("Precipitation & Rain Prob.", f"{forecast.get('precipitation', 0.0):.1f} mm", f"{forecast.get('rain_probability', 5):.0f}% Rain Chance")
+k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C", delta="24h Horizon", delta_color="off")
+k3.metric("Precipitation & Rain Prob.", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain Chance", delta_color="off")
 
-k4.metric("Relative Humidity", f"{forecast.get('humidity', 60):.0f} %", "Atmospheric Moisture")
-k5.metric("UV Solar Index", f"{forecast.get('uv_index', 2.0):.1f}", "Solar Exposure")
-k6.metric("Wind Speed & Direction", f"{forecast.get('wind_speed', 4.0):.1f} m/s", f"{forecast.get('wind_deg', 270):.0f}° Vector")
+k4.metric("Relative Humidity", f"{forecast.get('humidity', 60):.0f} %", delta="Atmospheric Moisture", delta_color="off")
+k5.metric("UV Solar Index", f"{forecast.get('uv_index', 2.0):.1f}", delta="Solar Exposure", delta_color="off")
+k6.metric("Wind Speed & Direction", f"{forecast.get('wind_speed', 4.0):.1f} m/s", delta=f"{forecast.get('wind_deg', 270):.0f}° Vector", delta_color="off")
 
 st.divider()
 
@@ -639,8 +639,8 @@ with tab_xai:
                     xaxis_tickangle=-25,
                     yaxis=dict(range=[y_min - y_pad, y_max + y_pad]),
                 )
-                _style_plotly_fig(fig_wf, title=f"SHAP Waterfall ({shap_m.upper()}): E[f(x)]={wf['base_value']:.2f} -> f(x)={wf['prediction']:.2f}", show_legend=False)
-                fig_wf.update_layout(margin=dict(t=52, b=90, l=42, r=20))
+                _style_plotly_fig(fig_wf, title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}", show_legend=False)
+                fig_wf.update_layout(margin=dict(t=48, b=90, l=42, r=20))
                 st.plotly_chart(fig_wf, width="stretch")
 
             s3, s4 = st.columns(2)
@@ -657,7 +657,7 @@ with tab_xai:
                     fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
                     fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(bee_order))), ticktext=bee_order, title="")
                     fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
-                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()} | Teal=Low, Coral=High)")
+                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})")
                     st.plotly_chart(fig_bee, width="stretch")
             with s4:
                 if not dep_df.empty:
@@ -764,10 +764,10 @@ with tab_xai:
         val_imp = _load_imputation_validation(df_eda)
         imputed_rows = int(df_eda["is_imputed"].sum()) if "is_imputed" in df_eda.columns else 0
         q1, q2, q3, q4 = st.columns(4)
-        q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", f"{imputed_rows} imputed (excluded from targets)")
-        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", f"Linear baseline: {val_imp['short_aqi_linear_rmse']}")
-        q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", f"MAE: {val_imp['medium_aqi_mae']}")
-        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", f"Near-alert (>=125): {val_imp['peak_near_alert_recall_pct']}% | Bias: {val_imp['peak_mean_bias']}")
+        q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", delta=f"{imputed_rows} imputed (excluded)", delta_color="off")
+        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear baseline: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
+        q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", delta=f"MAE: {val_imp['medium_aqi_mae']}", delta_color="off")
+        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", delta=f"Near-alert: {val_imp['peak_near_alert_recall_pct']}% | Bias: {val_imp['peak_mean_bias']}", delta_color="off")
         parity_status = "Verified (Zero Training-Serving Skew)" if state.get("schema_verified", True) else "Schema Mismatch"
         st.caption(
             f"**Feature Store & Lineage:** `Hopsworks agent_weather_features:v5 (HUDI Offline + RonDB Online)` | "
@@ -816,9 +816,14 @@ with tab_obs:
         ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Threshold: < 0.65"
         worst_d = str(state.get("worst_drift_metric", "")).upper()
         d1_delta = f"Worst: {worst_d} ({ks_p_str}) | Limit < 0.65" if worst_d else "Threshold: < 0.65"
-        d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", d1_delta)
-        d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
-        d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
+        d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", delta=d1_delta, delta_color="off")
+        d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", delta="Threshold: < 1.50", delta_color="off")
+        d3.metric(
+            "Retrain Status",
+            "TRIGGERED" if state.get("drift_detected") else "HEALTHY",
+            delta="Retrain Scheduled" if state.get("drift_detected") else "Within Bounds",
+            delta_color="inverse" if state.get("drift_detected") else "off",
+        )
         if state.get("team_drift_alert"):
             st.error(f"**Team Alert Dispatched:** {state['team_drift_alert']}")
         if state.get("drift_breakdown"):
