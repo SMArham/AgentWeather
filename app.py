@@ -450,7 +450,7 @@ with tab_main:
         if not df_traj.empty:
             hour_ticks = [
                 h for h in df_traj["hour_offset"]
-                if str(h) in ("+1h", "+4h", "+7h", "+10h", "+13h", "+16h", "+19h", "+22h", "+24h")
+                if str(h) in ("+1h", "+4h", "+8h", "+12h", "+16h", "+20h", "+24h")
             ]
 
             fig_t = go.Figure()
