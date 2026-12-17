@@ -97,17 +97,41 @@ def _strip_ui_emojis(text: str) -> str:
     return re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]+ ?", "", str(text or "")).strip()
 
 
-def _style_plotly_fig(fig: go.Figure, title: str = "", height: int | None = None, show_legend: bool | None = None) -> go.Figure:
-    """Applies unified Meteorological Observatory styling and color harmony to Plotly charts."""
+def _short_feat_label(raw: str, max_len: int = 18) -> str:
+    """Shortens long lag/rolling feature names cleanly for chart axes while keeping hover intact."""
+    txt = str(raw or "")
+    for src, dst in (
+        ("temperature", "temp"),
+        ("humidity", "hum"),
+        ("precipitation", "precip"),
+        ("wind_speed", "wind"),
+        ("rolling_", "roll_"),
+        ("lag_", "t-"),
+    ):
+        txt = txt.replace(src, dst)
+    txt = txt.replace(" = ", "=")
+    return txt if len(txt) <= max_len else txt[: max_len - 1] + "…"
+
+
+def _style_plotly_fig(
+    fig: go.Figure,
+    title: str = "",
+    height: int | None = None,
+    show_legend: bool | None = None,
+    bottom_margin: int = 60,
+    left_margin: int = 48,
+    right_margin: int = 28,
+) -> go.Figure:
+    """Applies unified Meteorological Observatory styling and symmetric spacing to Plotly charts."""
     layout_kwargs: dict = {
         "paper_bgcolor": "rgba(0,0,0,0)",
         "plot_bgcolor": "rgba(18, 25, 35, 0.58)",
         "font": dict(color="#CBD5E1", family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif", size=12),
         "title_font": dict(size=14, color="#EDF2F7"),
-        "xaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
-        "yaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
-        "legend": dict(orientation="h", yanchor="top", y=-0.20, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
-        "margin": dict(t=48, b=62, l=44, r=44),
+        "xaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)", automargin=True),
+        "yaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)", automargin=True),
+        "legend": dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
+        "margin": dict(t=48, b=bottom_margin, l=left_margin, r=right_margin),
     }
     if title:
         layout_kwargs["title"] = title
@@ -117,6 +141,11 @@ def _style_plotly_fig(fig: go.Figure, title: str = "", height: int | None = None
         layout_kwargs["showlegend"] = show_legend
     fig.update_layout(**layout_kwargs)
     return fig
+
+
+def _render_chart(fig: go.Figure, key: str | None = None) -> None:
+    """Renders responsive Plotly figures without floating modebar collision."""
+    st.plotly_chart(fig, width="stretch", key=key, config={"displayModeBar": False, "responsive": True})
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -229,17 +258,34 @@ st.markdown(
         font-variant-numeric: tabular-nums;
     }
     .stTabs [data-baseweb="tab-list"] {
-        gap: 1.5rem;
+        gap: 1.4rem;
         border-bottom: 1px solid var(--aw-border);
         padding-bottom: 0.15rem;
+        overflow-x: auto;
+        overflow-y: hidden;
+        flex-wrap: nowrap;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .stTabs [data-baseweb="tab-list"]::-webkit-scrollbar {
+        display: none;
     }
     .stTabs [data-baseweb="tab"] {
         padding: 0.55rem 0.2rem;
         font-weight: 500;
         color: var(--aw-muted);
+        white-space: nowrap;
+        flex-shrink: 0;
     }
     .stTabs [aria-selected="true"] {
         color: var(--aw-accent) !important;
+    }
+    div[data-testid="stMetric"] {
+        min-width: 0;
+    }
+    div[data-testid="stPlotlyChart"], div[data-testid="stDataFrame"] {
+        width: 100% !important;
+        max-width: 100% !important;
     }
     .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
         border-radius: 8px !important;
@@ -273,10 +319,27 @@ st.markdown(
         border-right: 1px solid var(--aw-border);
     }
     .stMarkdown p { overflow-wrap: anywhere; }
-    @media (max-width: 768px) {
-        .block-container { padding: 1rem 0.75rem !important; }
-        h1 { font-size: 1.5rem !important; }
-        div[data-testid="stMetricValue"] { font-size: 1.35rem !important; overflow-wrap: anywhere; }
+    @media (max-width: 992px) {
+        .block-container { padding: 1.4rem 1rem !important; }
+        [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+            gap: 0.75rem !important;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 calc(50% - 0.75rem) !important;
+            min-width: 240px !important;
+        }
+    }
+    @media (max-width: 640px) {
+        .block-container { padding: 0.9rem 0.7rem !important; }
+        h1 { font-size: 1.42rem !important; }
+        h2, h3 { font-size: 1.15rem !important; }
+        .stTabs [data-baseweb="tab-list"] { gap: 0.9rem; }
+        div[data-testid="stMetricValue"] { font-size: 1.32rem !important; overflow-wrap: anywhere; }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 1 1 100% !important;
+            min-width: 100% !important;
+        }
     }
     </style>
     """,
@@ -386,7 +449,7 @@ with tab_main:
         if state.get("serving_source"):
             st.caption(f"Trajectory Engine: `{state['serving_source']}`")
         if not df_traj.empty:
-            c1, c2 = st.columns(2)
+            c1, c2 = st.columns(2, gap="medium")
             with c1:
                 fig_t = go.Figure()
                 if "temp_upper" in df_traj.columns and "temp_lower" in df_traj.columns:
@@ -394,9 +457,9 @@ with tab_main:
                     fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(242,153,74,0.16)", name="Temp ±1 RMSE"))
                 fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#F2994A", width=2.5), marker=dict(size=5)))
                 fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#7AA2F7", dash="dot", width=2)))
-                fig_t.update_layout(yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False), hovermode="x unified")
-                _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity")
-                st.plotly_chart(fig_t, width="stretch")
+                fig_t.update_layout(yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False, automargin=True), hovermode="x unified")
+                _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity", height=365, right_margin=46)
+                _render_chart(fig_t)
             with c2:
                 fig_a = go.Figure()
                 if "aqi_upper" in df_traj.columns and "aqi_lower" in df_traj.columns:
@@ -404,20 +467,20 @@ with tab_main:
                     fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(234,179,8,0.16)", name="AQI ±1 RMSE"))
                 fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#EAB308", width=2.5), marker=dict(size=5)))
                 fig_a.update_layout(yaxis=dict(title="US AQI"), hovermode="x unified")
-                _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)")
-                st.plotly_chart(fig_a, width="stretch")
-            c3, c4 = st.columns(2)
+                _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)", height=365)
+                _render_chart(fig_a)
+            c3, c4 = st.columns(2, gap="medium")
             with c3:
                 fig_w = px.bar(df_traj, x="hour_offset", y="wind_speed", color_discrete_sequence=["#4CC9B0"])
                 fig_w.update_layout(xaxis_title="Forecast Horizon", yaxis_title="m/s")
-                _style_plotly_fig(fig_w, title="Wind Speed (m/s)")
-                st.plotly_chart(fig_w, width="stretch")
+                _style_plotly_fig(fig_w, title="Wind Speed (m/s)", height=355, bottom_margin=48)
+                _render_chart(fig_w)
             with c4:
                 fig_uv = px.line(df_traj, x="hour_offset", y="uv_index", markers=True, color_discrete_sequence=["#F45B69"])
                 fig_uv.update_traces(line=dict(width=2.5), marker=dict(size=5))
                 fig_uv.update_layout(xaxis_title="Forecast Horizon", yaxis_title="UV Index", hovermode="x unified")
-                _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)")
-                st.plotly_chart(fig_uv, width="stretch")
+                _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)", height=355, bottom_margin=48)
+                _render_chart(fig_uv)
 
         with st.expander("Weather Copilot — Ask About Forecasts, SHAP Drivers & Telemetry", expanded=False):
             st.caption("Bounded LangChain tool-calling assistant grounded in live forecasts, local SHAP attributions, tournament metrics, and SQLite views.")
@@ -558,25 +621,30 @@ with tab_xai:
     st.subheader("Exploratory Data Analysis & SHAP Explainability (2-Year Dataset)")
     try:
         df_eda = _load_eda_dataset()
-        e1, e2 = st.columns(2)
-        with e1:
-            st.markdown("**1. Five-Number Summary, IQR & Skewness (All 6 Metrics)**")
-            st.dataframe(compute_summary_statistics(df_eda), width="stretch")
-        with e2:
-            st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
-            corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
-            corr_mode = "spearman" if "Spearman" in corr_choice else "pearson"
-            fig_corr = px.imshow(compute_correlation_matrix(df_eda, method=corr_mode), text_auto=True, color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#16202C"], [1.0, "#F2994A"]], aspect="auto")
-            _style_plotly_fig(fig_corr, title=f"{corr_mode.title()} Correlation Matrix")
-            st.plotly_chart(fig_corr, width="stretch")
-            st.caption("Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
 
+        st.markdown("**1. Five-Number Summary, IQR & Skewness (All 6 Metrics)**")
+        st.dataframe(compute_summary_statistics(df_eda), width="stretch")
+
+        st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
+        corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
+        corr_mode = "spearman" if "Spearman" in corr_choice else "pearson"
+        fig_corr = px.imshow(
+            compute_correlation_matrix(df_eda, method=corr_mode),
+            text_auto=True,
+            color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#16202C"], [1.0, "#F2994A"]],
+            aspect="auto",
+        )
+        _style_plotly_fig(fig_corr, title=f"{corr_mode.title()} Correlation Matrix", height=440, bottom_margin=56)
+        _render_chart(fig_corr)
+        st.caption("Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
+
+        st.divider()
         dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
-        d_left, d_right = st.columns(2)
+        d_left, d_right = st.columns(2, gap="medium")
         with d_left:
             fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
-            _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}")
-            st.plotly_chart(fig_hist, width="stretch")
+            _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}", height=380, bottom_margin=52)
+            _render_chart(fig_hist)
         with d_right:
             box_df = get_monthly_boxplot_frame(df_eda, dist_m)
             if not box_df.empty:
@@ -587,8 +655,8 @@ with tab_xai:
                     category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
                     color_discrete_sequence=["#7AA2F7"],
                 )
-                _style_plotly_fig(fig_box, title=f"2-Year Monthly Seasonal Boxplot: {dist_m.upper()}")
-                st.plotly_chart(fig_box, width="stretch")
+                _style_plotly_fig(fig_box, title=f"Monthly Seasonal Boxplot: {dist_m.upper()}", height=380, bottom_margin=52)
+                _render_chart(fig_box)
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -605,15 +673,27 @@ with tab_xai:
             dep_feat = shap_bundle["dependence_feature"]
             dep_df = shap_bundle["dependence_df"]
 
-            s1, s2 = st.columns(2)
+            s1, s2 = st.columns(2, gap="medium")
             with s1:
                 if not g_shap.empty:
-                    fig_g = px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", color="Mean |SHAP Value|", color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]])
-                    _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})")
-                    st.plotly_chart(fig_g, width="stretch")
+                    g_plot = g_shap.head(8).iloc[::-1].copy()
+                    g_plot["Short Feature"] = g_plot["Feature"].map(_short_feat_label)
+                    fig_g = px.bar(
+                        g_plot,
+                        x="Mean |SHAP Value|",
+                        y="Short Feature",
+                        orientation="h",
+                        hover_data={"Feature": True, "Short Feature": False, "Mean |SHAP Value|": True},
+                        color="Mean |SHAP Value|",
+                        color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]],
+                    )
+                    fig_g.update_yaxes(title="")
+                    _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})", height=420, bottom_margin=84)
+                    _render_chart(fig_g)
             with s2:
                 wf_steps = wf["steps"]
-                wf_labels = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Prediction"]
+                wf_labels = ["Baseline"] + [_short_feat_label(st_s["label"]) for st_s in wf_steps] + ["Forecast"]
+                wf_hover = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Forecast"]
                 wf_measures = ["absolute"] + ["relative"] * len(wf_steps) + ["total"]
                 wf_values = [wf["base_value"]] + [st_s["contribution"] for st_s in wf_steps] + [wf["prediction"]]
                 cum_val = wf["base_value"]
@@ -623,12 +703,13 @@ with tab_xai:
                     path_vals.append(cum_val)
                 path_vals.append(wf["prediction"])
                 y_min, y_max = min(path_vals), max(path_vals)
-                y_pad = max(0.5, (y_max - y_min) * 0.25)
+                y_pad = max(0.5, (y_max - y_min) * 0.28)
                 fig_wf = go.Figure(go.Waterfall(
                     orientation="v",
                     measure=wf_measures,
                     x=wf_labels,
                     y=wf_values,
+                    hovertext=wf_hover,
                     text=[f"{v:+.2f}" if m == "relative" else f"{v:.2f}" for v, m in zip(wf_values, wf_measures)],
                     textposition="outside",
                     increasing=dict(marker=dict(color="#F45B69")),
@@ -636,16 +717,23 @@ with tab_xai:
                     totals=dict(marker=dict(color="#7AA2F7")),
                 ))
                 fig_wf.update_layout(
-                    xaxis_tickangle=-25,
-                    yaxis=dict(range=[y_min - y_pad, y_max + y_pad]),
+                    xaxis=dict(tickangle=-30, automargin=True),
+                    yaxis=dict(range=[y_min - y_pad, y_max + y_pad], automargin=True),
                 )
-                _style_plotly_fig(fig_wf, title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}", show_legend=False)
-                fig_wf.update_layout(margin=dict(t=48, b=90, l=42, r=20))
-                st.plotly_chart(fig_wf, width="stretch")
+                _style_plotly_fig(
+                    fig_wf,
+                    title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}",
+                    height=420,
+                    show_legend=False,
+                    bottom_margin=84,
+                    left_margin=58,
+                )
+                _render_chart(fig_wf)
 
-            s3, s4 = st.columns(2)
+            s3, s4 = st.columns(2, gap="medium")
             with s3:
                 if not bee_df.empty:
+                    short_bee_order = [_short_feat_label(f) for f in bee_order]
                     fig_bee = px.scatter(
                         bee_df,
                         x="SHAP Value",
@@ -655,10 +743,10 @@ with tab_xai:
                         hover_data={"Feature": True, "Raw Value": True, "SHAP Value": True, "Y Pos": False, "Normalized Feature Value": False},
                     )
                     fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
-                    fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(bee_order))), ticktext=bee_order, title="")
+                    fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(short_bee_order))), ticktext=short_bee_order, title="", automargin=True)
                     fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
-                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})")
-                    st.plotly_chart(fig_bee, width="stretch")
+                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})", height=410, bottom_margin=56)
+                    _render_chart(fig_bee)
             with s4:
                 if not dep_df.empty:
                     fig_dep = px.scatter(
@@ -669,8 +757,8 @@ with tab_xai:
                         color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
                     )
                     fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
-                    _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {dep_feat} ({shap_m.upper()})")
-                    st.plotly_chart(fig_dep, width="stretch")
+                    _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_m.upper()})", height=410, bottom_margin=56)
+                    _render_chart(fig_dep)
 
         _METRIC_COLORS = {
             "temperature": "#F2994A",
@@ -692,14 +780,14 @@ with tab_xai:
         def _plot_6metric_grid(df_grid: pd.DataFrame, x_title: str, chart_title: str) -> go.Figure:
             cols = [c for c in ("temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation") if c in df_grid.columns]
             fig = make_subplots(
-                rows=2,
-                cols=3,
+                rows=3,
+                cols=2,
                 subplot_titles=[_METRIC_LABELS.get(c, c) for c in cols],
-                horizontal_spacing=0.08,
-                vertical_spacing=0.18,
+                horizontal_spacing=0.10,
+                vertical_spacing=0.14,
             )
             for idx, col in enumerate(cols):
-                r, c = (idx // 3) + 1, (idx % 3) + 1
+                r, c = (idx // 2) + 1, (idx % 2) + 1
                 fig.add_trace(
                     go.Scatter(
                         x=df_grid.index,
@@ -713,30 +801,25 @@ with tab_xai:
                     row=r,
                     col=c,
                 )
-            fig.update_xaxes(title_text=x_title, row=2, gridcolor="rgba(148, 163, 184, 0.10)")
-            fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.10)")
-            _style_plotly_fig(fig, title=chart_title, height=430)
-            fig.update_layout(margin=dict(t=55, b=30, l=35, r=20))
+            fig.update_xaxes(title_text=x_title, row=3, gridcolor="rgba(148, 163, 184, 0.10)", automargin=True)
+            fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.10)", automargin=True)
+            _style_plotly_fig(fig, title=chart_title, height=620, bottom_margin=48, left_margin=46, right_margin=24)
             return fig
 
-        e3, e4 = st.columns(2)
-        with e3:
-            st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics, Native Units)**")
-            st.plotly_chart(_plot_6metric_grid(compute_diurnal_profiles(df_eda), "NY Hour (0-23)", "NY Diurnal Cycle Across 6 Metrics"), width="stretch")
-        with e4:
-            st.markdown("**5b. 12-Month Seasonal Profiles (New York, Native Units)**")
-            st.plotly_chart(_plot_6metric_grid(compute_monthly_seasonality(df_eda), "Month (1-12)", "12-Month Seasonality Across 6 Metrics"), width="stretch")
+        st.divider()
+        st.markdown("**5a. NY-Local Diurnal Profiles (All 6 Metrics, Native Units)**")
+        _render_chart(_plot_6metric_grid(compute_diurnal_profiles(df_eda), "NY Hour (0-23)", "NY Diurnal Cycle Across 6 Metrics"))
+
+        st.markdown("**5b. 12-Month Seasonal Profiles (New York, Native Units)**")
+        _render_chart(_plot_6metric_grid(compute_monthly_seasonality(df_eda), "Month (1-12)", "12-Month Seasonality Across 6 Metrics"))
 
         st.markdown("**5c. Temporal Autocorrelation (ACF) Across Forecast Lags**")
         acf_df = compute_autocorrelation_profile(df_eda)
-        acf_left, acf_right = st.columns([1.15, 1])
-        with acf_left:
-            acf_melt = acf_df.melt(id_vars="Lag", var_name="Metric", value_name="Autocorrelation")
-            fig_acf = px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", color_discrete_map=_METRIC_COLORS)
-            _style_plotly_fig(fig_acf, title="Autocorrelation (ACF) at 1h..48h Lags")
-            st.plotly_chart(fig_acf, width="stretch")
-        with acf_right:
-            st.dataframe(acf_df, width="stretch", hide_index=True)
+        acf_melt = acf_df.melt(id_vars="Lag", var_name="Metric", value_name="Autocorrelation")
+        fig_acf = px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", color_discrete_map=_METRIC_COLORS)
+        _style_plotly_fig(fig_acf, title="Autocorrelation (ACF) at 1h..48h Lags", height=380, bottom_margin=64)
+        _render_chart(fig_acf)
+        st.dataframe(acf_df, width="stretch", hide_index=True)
 
         st.markdown("**5d. Seasonal & Diurnal Hypothesis Tests (One-Way ANOVA F & Kruskal-Wallis H)**")
         st.dataframe(compute_variance_tests(df_eda), width="stretch", hide_index=True)
