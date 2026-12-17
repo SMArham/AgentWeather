@@ -440,8 +440,6 @@ with tab_main:
         node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
         if node_names:
             st.caption(f"**Executed Pipeline Nodes:** `{node_names}`")
-        with st.expander("Inspect LangGraph Execution Trace (JSON)", expanded=False):
-            st.json(agent_logs)
 
         st.divider()
         st.subheader("24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
@@ -874,7 +872,7 @@ def _render_ledger_section(
     empty_msg: str = "No records logged yet.",
     alert_prefix: str = "",
 ) -> list:
-    """Renders readable recent audit records (merged local + Hopsworks cloud) with raw JSON preview."""
+    """Renders readable recent audit records (merged local + Hopsworks cloud ledgers)."""
     st.markdown(f"**{title}**")
     records = read_merged_ledger_records(log_type, file_path, limit=limit)
     if not records:
@@ -892,8 +890,6 @@ def _render_ledger_section(
     else:
         df_view = pd.DataFrame(ordered)
     st.dataframe(df_view, width="stretch", hide_index=True)
-    with st.expander(f"Inspect Raw JSON ({os.path.basename(file_path)})"):
-        st.json(ordered)
     return records
 
 
