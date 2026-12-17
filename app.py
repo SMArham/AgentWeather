@@ -422,65 +422,71 @@ tab_main, tab_models, tab_xai, tab_obs = st.tabs([
 
 with tab_main:
     try:
-        col_rep, col_alt = st.columns([1.25, 1])
-        with col_rep:
-            st.markdown(_strip_ui_emojis(state.get("weather_report", "Report pending...")))
-            st.caption(f"Structured Schema Verified  |  Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
-        with col_alt:
-            st.markdown("### Hazard Alerts & Agent Activity")
-            alerts = state.get("alerts", [])
-            if alerts:
-                if state.get("alert_summary"):
-                    st.info(f"**Safety Advisory:** {state['alert_summary']}")
-                for a in alerts:
-                    drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
-                    st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
-            else:
-                st.success("No environmental hazards triggered across all 6 metrics.")
-            agent_logs = state.get("agent_logs", [])
-            node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
-            if node_names:
-                st.caption(f"**Executed Pipeline Nodes:** `{node_names}`")
-            with st.expander("Inspect LangGraph Execution Trace (JSON)", expanded=False):
-                st.json(agent_logs)
+        st.markdown(_strip_ui_emojis(state.get("weather_report", "Report pending...")))
+        st.caption(f"Structured Schema Verified  |  Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
+
+        st.divider()
+        st.markdown("### Hazard Alerts & Agent Activity")
+        alerts = state.get("alerts", [])
+        if alerts:
+            if state.get("alert_summary"):
+                st.info(f"**Safety Advisory:** {state['alert_summary']}")
+            for a in alerts:
+                drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
+                st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
+        else:
+            st.success("No environmental hazards triggered across all 6 metrics.")
+        agent_logs = state.get("agent_logs", [])
+        node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
+        if node_names:
+            st.caption(f"**Executed Pipeline Nodes:** `{node_names}`")
+        with st.expander("Inspect LangGraph Execution Trace (JSON)", expanded=False):
+            st.json(agent_logs)
 
         st.divider()
         st.subheader("24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
         if state.get("serving_source"):
             st.caption(f"Trajectory Engine: `{state['serving_source']}`")
         if not df_traj.empty:
-            c1, c2 = st.columns(2, gap="medium")
-            with c1:
-                fig_t = go.Figure()
-                if "temp_upper" in df_traj.columns and "temp_lower" in df_traj.columns:
-                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_upper"], mode="lines", line=dict(width=0), showlegend=False))
-                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(242,153,74,0.16)", name="Temp ±1 RMSE"))
-                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#F2994A", width=2.5), marker=dict(size=5)))
-                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#7AA2F7", dash="dot", width=2)))
-                fig_t.update_layout(yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False, automargin=True), hovermode="x unified")
-                _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity", height=365, right_margin=46)
-                _render_chart(fig_t)
-            with c2:
-                fig_a = go.Figure()
-                if "aqi_upper" in df_traj.columns and "aqi_lower" in df_traj.columns:
-                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_upper"], mode="lines", line=dict(width=0), showlegend=False))
-                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(234,179,8,0.16)", name="AQI ±1 RMSE"))
-                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#EAB308", width=2.5), marker=dict(size=5)))
-                fig_a.update_layout(yaxis=dict(title="US AQI"), hovermode="x unified")
-                _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)", height=365)
-                _render_chart(fig_a)
-            c3, c4 = st.columns(2, gap="medium")
-            with c3:
-                fig_w = px.bar(df_traj, x="hour_offset", y="wind_speed", color_discrete_sequence=["#4CC9B0"])
-                fig_w.update_layout(xaxis_title="Forecast Horizon", yaxis_title="m/s")
-                _style_plotly_fig(fig_w, title="Wind Speed (m/s)", height=355, bottom_margin=48)
-                _render_chart(fig_w)
-            with c4:
-                fig_uv = px.line(df_traj, x="hour_offset", y="uv_index", markers=True, color_discrete_sequence=["#F45B69"])
-                fig_uv.update_traces(line=dict(width=2.5), marker=dict(size=5))
-                fig_uv.update_layout(xaxis_title="Forecast Horizon", yaxis_title="UV Index", hovermode="x unified")
-                _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)", height=355, bottom_margin=48)
-                _render_chart(fig_uv)
+            hour_ticks = [
+                h for h in df_traj["hour_offset"]
+                if str(h) in ("+1h", "+4h", "+7h", "+10h", "+13h", "+16h", "+19h", "+22h", "+24h")
+            ]
+
+            fig_t = go.Figure()
+            if "temp_upper" in df_traj.columns and "temp_lower" in df_traj.columns:
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_upper"], mode="lines", line=dict(width=0), showlegend=False))
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(242,153,74,0.16)", name="Temp ±1 RMSE"))
+            fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#F2994A", width=2.5), marker=dict(size=5)))
+            fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#7AA2F7", dash="dot", width=2)))
+            fig_t.update_layout(
+                xaxis=dict(tickvals=hour_ticks, tickangle=0),
+                yaxis=dict(title="°C"),
+                yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False, automargin=True),
+                hovermode="x unified",
+            )
+            _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity", height=340, bottom_margin=58, right_margin=48)
+            _render_chart(fig_t)
+
+            fig_a = go.Figure()
+            if "aqi_upper" in df_traj.columns and "aqi_lower" in df_traj.columns:
+                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_upper"], mode="lines", line=dict(width=0), showlegend=False))
+                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(234,179,8,0.16)", name="AQI ±1 RMSE"))
+            fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#EAB308", width=2.5), marker=dict(size=5)))
+            fig_a.update_layout(xaxis=dict(tickvals=hour_ticks, tickangle=0), yaxis=dict(title="US AQI"), hovermode="x unified")
+            _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)", height=330, bottom_margin=58)
+            _render_chart(fig_a)
+
+            fig_w = px.bar(df_traj, x="hour_offset", y="wind_speed", color_discrete_sequence=["#4CC9B0"])
+            fig_w.update_layout(xaxis=dict(title="", tickvals=hour_ticks, tickangle=0), yaxis=dict(title="m/s"))
+            _style_plotly_fig(fig_w, title="Wind Speed (m/s)", height=310, bottom_margin=44)
+            _render_chart(fig_w)
+
+            fig_uv = px.line(df_traj, x="hour_offset", y="uv_index", markers=True, color_discrete_sequence=["#F45B69"])
+            fig_uv.update_traces(line=dict(width=2.5), marker=dict(size=5))
+            fig_uv.update_layout(xaxis=dict(title="Forecast Horizon (NY Local Daylight)", tickvals=hour_ticks, tickangle=0), yaxis=dict(title="UV Index"), hovermode="x unified")
+            _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)", height=310, bottom_margin=50)
+            _render_chart(fig_uv)
 
         with st.expander("Weather Copilot — Ask About Forecasts, SHAP Drivers & Telemetry", expanded=False):
             st.caption("Bounded LangChain tool-calling assistant grounded in live forecasts, local SHAP attributions, tournament metrics, and SQLite views.")
@@ -896,9 +902,9 @@ with tab_obs:
         st.subheader("Drift Surveillance, Agent Calls & Failure Logs")
         d1, d2, d3 = st.columns(3)
         ks_p = state.get("data_drift_pvalue")
-        ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Threshold: < 0.65"
+        ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Limit < 0.65"
         worst_d = str(state.get("worst_drift_metric", "")).upper()
-        d1_delta = f"Worst: {worst_d} ({ks_p_str}) | Limit < 0.65" if worst_d else "Threshold: < 0.65"
+        d1_delta = f"Worst: {worst_d} ({ks_p_str})" if worst_d else "Threshold: < 0.65"
         d1.metric("Data Drift (KS vs 30d)", f"{state.get('data_drift_score', 0.0):.3f}", delta=d1_delta, delta_color="off")
         d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", delta="Threshold: < 1.50", delta_color="off")
         d3.metric(
@@ -980,19 +986,17 @@ with tab_obs:
                     st.session_state["sim_feedback"] = "Restored clean live New York pipeline state."
                 st.rerun()
 
-        o1, o2 = st.columns(2)
-        with o1:
-            _render_ledger_section("Drift Log (`drift_log.jsonl` + Cloud)", "drift_log", DRIFT_LOG_FILE, limit=8)
-            _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl` + Cloud)", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
-        with o2:
-            _render_ledger_section("Agent Call Log (`agent_calls.jsonl` + Cloud)", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
-            _render_ledger_section(
-                "Failed Agent Calls (`failure_log.jsonl` + Cloud)",
-                "failure_log",
-                FAILURE_LOG_FILE,
-                limit=8,
-                empty_msg="Zero failed agent calls recorded (use Verification Lab above to test fallback).",
-                alert_prefix="failed call(s) logged (Fallback handled safely).",
-            )
+        st.divider()
+        _render_ledger_section("Drift Log (`drift_log.jsonl` + Cloud)", "drift_log", DRIFT_LOG_FILE, limit=8)
+        _render_ledger_section("Agent Call Log (`agent_calls.jsonl` + Cloud)", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
+        _render_ledger_section("Forecast Ledger (`forecast_ledger.jsonl` + Cloud)", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
+        _render_ledger_section(
+            "Failed Agent Calls (`failure_log.jsonl` + Cloud)",
+            "failure_log",
+            FAILURE_LOG_FILE,
+            limit=8,
+            empty_msg="Zero failed agent calls recorded (use Verification Lab above to test fallback).",
+            alert_prefix="failed call(s) logged (Fallback handled safely).",
+        )
     except Exception as e:
         st.warning(f"Observability tab encountered a recoverable error: {sanitize_error(e)}")
