@@ -89,7 +89,34 @@ from utils import (
     CACHE_DIR,
 )
 
-st.set_page_config(page_title="AgentWeather | New York", page_icon="🌤️", layout="wide")
+st.set_page_config(page_title="AgentWeather | New York", page_icon="●", layout="wide")
+
+
+def _strip_ui_emojis(text: str) -> str:
+    """Removes decorative symbol/emoji prefixes while preserving Markdown formatting."""
+    return re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]+ ?", "", str(text or "")).strip()
+
+
+def _style_plotly_fig(fig: go.Figure, title: str = "", height: int | None = None, show_legend: bool | None = None) -> go.Figure:
+    """Applies unified Meteorological Observatory styling and color harmony to Plotly charts."""
+    layout_kwargs: dict = {
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(18, 25, 35, 0.58)",
+        "font": dict(color="#CBD5E1", family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif", size=12),
+        "title_font": dict(size=14, color="#EDF2F7"),
+        "xaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
+        "yaxis": dict(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.18)"),
+        "legend": dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)"),
+        "margin": dict(t=52, b=28, l=42, r=20),
+    }
+    if title:
+        layout_kwargs["title"] = title
+    if height is not None:
+        layout_kwargs["height"] = height
+    if show_legend is not None:
+        layout_kwargs["showlegend"] = show_legend
+    fig.update_layout(**layout_kwargs)
+    return fig
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -147,15 +174,109 @@ def _allow_action(action_key: str, cooldown_sec: int = 15, max_per_session: int 
     history_map[action_key] = timestamps
     return True, ""
 
-# Mobile-responsive layout & clean dashboard polish
+# Observatory UI Design System: typography, KPI cards, tab styling & mobile scaling
 st.markdown(
     """
     <style>
+    :root {
+        --aw-surface: #121923;
+        --aw-surface-hover: #17202D;
+        --aw-border: rgba(148, 163, 184, 0.15);
+        --aw-accent: #4CC9B0;
+        --aw-ink: #EDF2F7;
+        --aw-muted: #8B9BB0;
+    }
+    .block-container {
+        padding-top: 2.1rem !important;
+        padding-bottom: 2.5rem !important;
+        max-width: 1380px;
+    }
+    h1 {
+        letter-spacing: -0.025em;
+        font-weight: 600 !important;
+        color: var(--aw-ink) !important;
+        margin-bottom: 0.2rem !important;
+    }
+    h2, h3 {
+        letter-spacing: -0.015em;
+        font-weight: 600 !important;
+        color: var(--aw-ink) !important;
+    }
+    div[data-testid="stMetric"] {
+        background: var(--aw-surface);
+        border: 1px solid var(--aw-border);
+        border-radius: 10px;
+        padding: 0.85rem 1.05rem;
+        transition: border-color 160ms ease, background-color 160ms ease;
+    }
+    div[data-testid="stMetric"]:hover {
+        border-color: rgba(76, 201, 176, 0.42);
+        background: var(--aw-surface-hover);
+    }
+    div[data-testid="stMetricLabel"] p {
+        color: var(--aw-muted) !important;
+        font-size: 0.80rem !important;
+        font-weight: 500 !important;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+    }
+    div[data-testid="stMetricValue"] {
+        font-variant-numeric: tabular-nums;
+        font-weight: 600 !important;
+        color: var(--aw-ink) !important;
+    }
+    div[data-testid="stDataFrame"], table {
+        font-variant-numeric: tabular-nums;
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 1.5rem;
+        border-bottom: 1px solid var(--aw-border);
+        padding-bottom: 0.15rem;
+    }
+    .stTabs [data-baseweb="tab"] {
+        padding: 0.55rem 0.2rem;
+        font-weight: 500;
+        color: var(--aw-muted);
+    }
+    .stTabs [aria-selected="true"] {
+        color: var(--aw-accent) !important;
+    }
+    .stButton > button, .stDownloadButton > button, [data-testid="stFormSubmitButton"] > button {
+        border-radius: 8px !important;
+        border: 1px solid rgba(148, 163, 184, 0.22) !important;
+        background-color: #16202C !important;
+        color: var(--aw-ink) !important;
+        font-weight: 500 !important;
+        transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stFormSubmitButton"] > button:hover {
+        border-color: var(--aw-accent) !important;
+        background-color: #1B2838 !important;
+        color: #FFFFFF !important;
+    }
+    .stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] > button[kind="primary"] {
+        background-color: var(--aw-accent) !important;
+        color: #071318 !important;
+        border-color: var(--aw-accent) !important;
+        font-weight: 600 !important;
+    }
+    .stButton > button[kind="primary"]:hover, [data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
+        background-color: #67D7C0 !important;
+        border-color: #67D7C0 !important;
+    }
+    [data-testid="stExpander"] {
+        background: var(--aw-surface);
+        border: 1px solid var(--aw-border) !important;
+        border-radius: 10px !important;
+    }
+    section[data-testid="stSidebar"] {
+        border-right: 1px solid var(--aw-border);
+    }
+    .stMarkdown p { overflow-wrap: anywhere; }
     @media (max-width: 768px) {
         .block-container { padding: 1rem 0.75rem !important; }
-        h1 { font-size: 1.55rem !important; }
+        h1 { font-size: 1.5rem !important; }
         div[data-testid="stMetricValue"] { font-size: 1.35rem !important; overflow-wrap: anywhere; }
-        .stMarkdown p { overflow-wrap: anywhere; }
     }
     </style>
     """,
@@ -166,17 +287,17 @@ st.markdown(
 pkt_now = get_pkt_now()
 col_h1, col_h2 = st.columns([3.2, 1])
 with col_h1:
-    st.title("🌤️ AgentWeather: New York Weather & AQI System")
+    st.title("AgentWeather — New York")
     st.caption(
-        f"10Pearls SHINE Cohort 10 | Target: **{TARGET_CITY}, USA** (`{TARGET_LAT}° N, {TARGET_LON}° W`) | 2-Year Open-Meteo Archive + Live APIs"
+        f"New York, NY ({TARGET_LAT}° N, {TARGET_LON}° W)  |  2-Year Open-Meteo Archive & Live Sensors  |  Display Timezone: PKT (UTC+5)"
     )
 with col_h2:
-    st.metric("System Time (PKT)", pkt_now.strftime("%I:%M %p"), pkt_now.strftime("%d %b %Y (UTC+5)"))
+    st.metric("Local Clock (PKT)", pkt_now.strftime("%I:%M %p"), pkt_now.strftime("%d %b %Y"))
 
-# Sidebar Status & Controls (Strictly Essential)
-st.sidebar.header("🕹️ Pipeline Control")
+# Sidebar Status & Controls
+st.sidebar.header("Pipeline Controls")
 st.sidebar.info(f"**Target City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hopsworks (`Agent_Weather1`)")
-refresh_btn = st.sidebar.button("🔄 Run LangGraph Agent Cycle", width="stretch")
+refresh_btn = st.sidebar.button("Run LangGraph Cycle", type="primary", width="stretch")
 
 if "agent_state" not in st.session_state:
     with st.spinner("Loading AgentWeather New York Dashboard..."):
@@ -204,7 +325,7 @@ df_traj = pd.DataFrame(trajectory) if trajectory else pd.DataFrame()
 
 if not df_traj.empty:
     st.sidebar.download_button(
-        label="📥 Export 24h Forecast (CSV)",
+        label="Export 24h Forecast (CSV)",
         data=df_traj.to_csv(index=False).encode("utf-8"),
         file_name="new_york_24h_forecast.csv",
         mime="text/csv",
@@ -212,7 +333,7 @@ if not df_traj.empty:
     )
 
 # 1. Six Core Metric KPI Cards
-st.subheader("📊 24-Hour Ahead Forecast — New York")
+st.subheader("24-Hour Ahead Forecast")
 k1, k2, k3 = st.columns(3)
 k4, k5, k6 = st.columns(3)
 
@@ -228,36 +349,40 @@ k6.metric("Wind Speed & Direction", f"{forecast.get('wind_speed', 4.0):.1f} m/s"
 
 st.divider()
 
-# 2. Clean 4-Tab Industry Dashboard
+# 2. Primary Workspace Tabs
 tab_main, tab_models, tab_xai, tab_obs = st.tabs([
-    "🎙️ Forecast, News Report & Alerts",
-    "🏆 4-Family Model Tournament",
-    "🔬 EDA & SHAP Explainability",
-    "🛡️ Drift & Agent Observability",
+    "Forecast & Briefings",
+    "Model Tournament",
+    "EDA & Explainability",
+    "Drift & Observability",
 ])
 
 with tab_main:
     try:
         col_rep, col_alt = st.columns([1.25, 1])
         with col_rep:
-            st.markdown(state.get("weather_report", "Report pending..."))
-            st.caption(f"🛡️ Schema-First Structured Output · Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
+            st.markdown(_strip_ui_emojis(state.get("weather_report", "Report pending...")))
+            st.caption(f"Structured Schema Verified  |  Compliance Critic Score: **{state.get('report_quality_score', 100)}/100**")
         with col_alt:
-            st.markdown("### 🚨 Agent Activity & Hazard Alerts")
+            st.markdown("### Hazard Alerts & Agent Activity")
             alerts = state.get("alerts", [])
             if alerts:
                 if state.get("alert_summary"):
-                    st.info(f"**LLM Safety Advisory:** {state['alert_summary']}")
+                    st.info(f"**Safety Advisory:** {state['alert_summary']}")
                 for a in alerts:
                     drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
                     st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
             else:
-                st.success("✅ No environmental hazards triggered across all 6 metrics.")
-            st.markdown("**LangGraph Execution Trace:**")
-            st.json(state.get("agent_logs", []))
+                st.success("No environmental hazards triggered across all 6 metrics.")
+            agent_logs = state.get("agent_logs", [])
+            node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
+            if node_names:
+                st.caption(f"**Executed Pipeline Nodes:** `{node_names}`")
+            with st.expander("Inspect LangGraph Execution Trace (JSON)", expanded=False):
+                st.json(agent_logs)
 
         st.divider()
-        st.subheader("📈 24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
+        st.subheader("24-Hour Hourly Forecast Trajectory (PKT, NY Solar Physics)")
         if state.get("serving_source"):
             st.caption(f"Trajectory Engine: `{state['serving_source']}`")
         if not df_traj.empty:
@@ -266,40 +391,49 @@ with tab_main:
                 fig_t = go.Figure()
                 if "temp_upper" in df_traj.columns and "temp_lower" in df_traj.columns:
                     fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_upper"], mode="lines", line=dict(width=0), showlegend=False))
-                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(56,189,248,0.18)", name="Temp ±1 RMSE"))
-                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#38bdf8", width=2.5)))
-                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#a78bfa", dash="dot")))
-                fig_t.update_layout(title="Temperature (±RMSE Band) & Humidity", yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right"), margin=dict(t=40, b=20))
+                    fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temp_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(242,153,74,0.16)", name="Temp ±1 RMSE"))
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["temperature"], mode="lines+markers", name="Temperature (°C)", line=dict(color="#F2994A", width=2.5), marker=dict(size=5)))
+                fig_t.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["humidity"], mode="lines", name="Humidity (%)", yaxis="y2", line=dict(color="#7AA2F7", dash="dot", width=2)))
+                fig_t.update_layout(yaxis=dict(title="°C"), yaxis2=dict(title="%", overlaying="y", side="right", showgrid=False), hovermode="x unified")
+                _style_plotly_fig(fig_t, title="Temperature (±RMSE Band) & Humidity")
                 st.plotly_chart(fig_t, width="stretch")
             with c2:
                 fig_a = go.Figure()
                 if "aqi_upper" in df_traj.columns and "aqi_lower" in df_traj.columns:
                     fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_upper"], mode="lines", line=dict(width=0), showlegend=False))
-                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(245,158,11,0.18)", name="AQI ±1 RMSE"))
-                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#f59e0b", width=2.5)))
-                fig_a.update_layout(title="Air Quality Index (±RMSE Band)", yaxis=dict(title="US AQI"), margin=dict(t=40, b=20))
+                    fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi_lower"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor="rgba(234,179,8,0.16)", name="AQI ±1 RMSE"))
+                fig_a.add_trace(go.Scatter(x=df_traj["hour_offset"], y=df_traj["aqi"], mode="lines+markers", name="US AQI", line=dict(color="#EAB308", width=2.5), marker=dict(size=5)))
+                fig_a.update_layout(yaxis=dict(title="US AQI"), hovermode="x unified")
+                _style_plotly_fig(fig_a, title="Air Quality Index (±RMSE Band)")
                 st.plotly_chart(fig_a, width="stretch")
             c3, c4 = st.columns(2)
             with c3:
-                st.plotly_chart(px.bar(df_traj, x="hour_offset", y="wind_speed", title="Wind Speed (m/s)", color_discrete_sequence=["#14b8a6"]), width="stretch")
+                fig_w = px.bar(df_traj, x="hour_offset", y="wind_speed", color_discrete_sequence=["#4CC9B0"])
+                fig_w.update_layout(xaxis_title="Forecast Horizon", yaxis_title="m/s")
+                _style_plotly_fig(fig_w, title="Wind Speed (m/s)")
+                st.plotly_chart(fig_w, width="stretch")
             with c4:
-                st.plotly_chart(px.line(df_traj, x="hour_offset", y="uv_index", title="Solar UV Index (NY Local Daylight)", markers=True, color_discrete_sequence=["#ef4444"]), width="stretch")
+                fig_uv = px.line(df_traj, x="hour_offset", y="uv_index", markers=True, color_discrete_sequence=["#F45B69"])
+                fig_uv.update_traces(line=dict(width=2.5), marker=dict(size=5))
+                fig_uv.update_layout(xaxis_title="Forecast Horizon", yaxis_title="UV Index", hovermode="x unified")
+                _style_plotly_fig(fig_uv, title="Solar UV Index (NY Local Daylight)")
+                st.plotly_chart(fig_uv, width="stretch")
 
-        with st.expander("💬 Ask AgentWeather Copilot (Tool-Calling Q&A over Forecast, SHAP & Telemetry)", expanded=False):
-            st.caption("Uses bounded LangChain `@tool` calls (`get_live_forecast_tool`, `get_shap_explainability_tool`, `get_model_tournament_tool`, `query_telemetry_and_drift_tool`, `query_historical_sql_tool`) + session memory.")
+        with st.expander("Weather Copilot — Ask About Forecasts, SHAP Drivers & Telemetry", expanded=False):
+            st.caption("Bounded LangChain tool-calling assistant grounded in live forecasts, local SHAP attributions, tournament metrics, and SQLite views.")
             chat_hist = st.session_state.setdefault("copilot_history", [])
             qc1, qc2, qc3 = st.columns(3)
             preset_q = None
-            if qc1.button("Why was today's Temperature predicted?", width="stretch"):
+            if qc1.button("Why today's temperature forecast?", width="stretch"):
                 preset_q = "Why did the model predict today's New York temperature based on SHAP?"
-            if qc2.button("Which champion models won?", width="stretch"):
+            if qc2.button("Compare champion models", width="stretch"):
                 preset_q = "Compare champion model RMSE vs 24h Naive baseline across all 6 metrics."
-            if qc3.button("Check 48h telemetry & drift health", width="stretch"):
+            if qc3.button("48h telemetry & drift summary", width="stretch"):
                 preset_q = "Summarize New York weather over the last 48 hours and current drift status."
 
             with st.form("copilot_query_form", clear_on_submit=True):
                 user_q = st.text_input("Ask a question about New York weather, SHAP drivers, models, or drift:", placeholder="e.g., What drives AQI forecasts right now?")
-                submitted = st.form_submit_button("Ask AgentWeather Copilot", width="stretch")
+                submitted = st.form_submit_button("Ask AgentWeather Copilot", type="primary", width="stretch")
 
             raw_q = preset_q or (user_q.strip() if submitted and user_q.strip() else None)
             active_q = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(raw_q or ""))).replace("<", "&lt;").replace(">", "&gt;").strip()[:400] if raw_q else None
@@ -322,16 +456,16 @@ with tab_main:
             for msg_item in reversed(chat_hist[-6:]):
                 safe_content = str(msg_item.get("content", "")).replace("<", "&lt;").replace(">", "&gt;")
                 if msg_item["role"] == "user":
-                    st.markdown(f"**🧑 You:** {safe_content}")
+                    st.markdown(f"**You:** {safe_content}")
                 else:
                     tools_tag = f" *(Tools: `{', '.join(msg_item['tools'])}` · {msg_item.get('latency', 0)}s)*" if msg_item.get("tools") else ""
-                    st.info(f"**🤖 AgentWeather Copilot:**{tools_tag}\n\n{safe_content}")
+                    st.info(f"**Copilot:**{tools_tag}\n\n{safe_content}")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
 with tab_models:
-    st.subheader("🏆 4-Family Model Tournament vs 24h Naive Baseline")
-    st.caption("One Model Per Metric • Chronological Split: 70% Train | 15% Validation | 15% Out-of-Sample Test • T+24h Exact Timestamp Targets (Imputed Targets Excluded) • Families: Statistical (SARIMAX), Classical ML (RidgeCV / RF / HistGB), Deep Learning (PyTorch LSTM), Ensemble (Ridge + HistGB)")
+    st.subheader("4-Family Model Tournament vs. 24h Naive Baseline")
+    st.caption("One Model Per Metric  |  Chronological Split: 70% Train / 15% Validation / 15% Test  |  T+24h Exact Targets (Imputed Targets Excluded)  |  Statistical, Classical ML, Deep Learning, Ensemble")
     report_file = os.path.join(CACHE_DIR, "training_report.joblib")
     if os.path.exists(report_file):
         try:
@@ -343,7 +477,7 @@ with tab_models:
                 t_s = d.get("test_scores", {})
                 p_val = d.get("test_p_value")
                 p_str = (
-                    ("✅ p < 1e-4" if p_val < 1e-4 else (f"✅ p={p_val:.4f}" if p_val < 0.05 else f"p={p_val:.3f}"))
+                    ("p < 1e-4 (Sig.)" if p_val < 1e-4 else (f"p={p_val:.4f} (Sig.)" if p_val < 0.05 else f"p={p_val:.3f}"))
                     if p_val is not None else "-"
                 )
                 c68, c95 = d.get("cal_68_pct"), d.get("cal_95_pct")
@@ -363,7 +497,7 @@ with tab_models:
                     "Test Significance": p_str,
                     "PI Cov (68%/95%)": f"{c68}% / {c95}%" if c68 is not None and c95 is not None else "-",
                     "Excluded Imputed": d.get("excluded_imputed_targets", 0),
-                    "Registry": "✅ Updated" if d.get("replaced_registry") else "🛡️ Retained",
+                    "Registry": "Updated" if d.get("replaced_registry") else "Retained",
                 })
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
@@ -413,7 +547,7 @@ with tab_models:
                     "Test Gain vs Naive": f"+{d_sel.get('improvement_pct', 0.0)}% (Val)",
                 })
                 if len(h_rows) > 1:
-                    st.markdown(f"**⏱️ Multi-Horizon Forecast Error Decay ({sel_m.upper()}: +1h ➔ +24h)**")
+                    st.markdown(f"**Multi-Horizon Forecast Error Progression ({sel_m.upper()}: +1h to +24h)**")
                     st.dataframe(pd.DataFrame(h_rows), width="stretch", hide_index=True)
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
@@ -421,7 +555,7 @@ with tab_models:
         st.info("Run `python training_pipeline.py` to generate benchmarks.")
 
 with tab_xai:
-    st.subheader("🔬 Exploratory Data Analysis & SHAP Explainability (2-Year Dataset)")
+    st.subheader("Exploratory Data Analysis & SHAP Explainability (2-Year Dataset)")
     try:
         df_eda = _load_eda_dataset()
         e1, e2 = st.columns(2)
@@ -432,27 +566,29 @@ with tab_xai:
             st.markdown("**2. Feature Correlation Matrix (Linear vs Rank)**")
             corr_choice = st.radio("Correlation Method:", ["Pearson (Linear)", "Spearman (Rank / Skew-Robust)"], horizontal=True, label_visibility="collapsed", key="corr_method")
             corr_mode = "spearman" if "Spearman" in corr_choice else "pearson"
-            st.plotly_chart(px.imshow(compute_correlation_matrix(df_eda, method=corr_mode), text_auto=True, color_continuous_scale="RdBu_r", aspect="auto"), width="stretch")
-            st.caption("Note: Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
+            fig_corr = px.imshow(compute_correlation_matrix(df_eda, method=corr_mode), text_auto=True, color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#16202C"], [1.0, "#F2994A"]], aspect="auto")
+            _style_plotly_fig(fig_corr, title=f"{corr_mode.title()} Correlation Matrix")
+            st.plotly_chart(fig_corr, width="stretch")
+            st.caption("Correlation quantifies association (linear Pearson or monotonic Spearman), not causation.")
 
         dist_m = st.selectbox("3. Inspect Full 2-Year Historical Distribution & Seasonal Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
         d_left, d_right = st.columns(2)
         with d_left:
-            st.plotly_chart(px.histogram(df_eda, x=dist_m, nbins=40, title=f"2-Year Distribution: {dist_m.upper()}", color_discrete_sequence=["#38bdf8"]), width="stretch")
+            fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
+            _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}")
+            st.plotly_chart(fig_hist, width="stretch")
         with d_right:
             box_df = get_monthly_boxplot_frame(df_eda, dist_m)
             if not box_df.empty:
-                st.plotly_chart(
-                    px.box(
-                        box_df,
-                        x="Month",
-                        y=dist_m,
-                        category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
-                        title=f"2-Year Monthly Seasonal Boxplot: {dist_m.upper()}",
-                        color_discrete_sequence=["#a78bfa"],
-                    ),
-                    width="stretch",
+                fig_box = px.box(
+                    box_df,
+                    x="Month",
+                    y=dist_m,
+                    category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
+                    color_discrete_sequence=["#7AA2F7"],
                 )
+                _style_plotly_fig(fig_box, title=f"2-Year Monthly Seasonal Boxplot: {dist_m.upper()}")
+                st.plotly_chart(fig_box, width="stretch")
 
         st.divider()
         shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
@@ -472,7 +608,9 @@ with tab_xai:
             s1, s2 = st.columns(2)
             with s1:
                 if not g_shap.empty:
-                    st.plotly_chart(px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", title=f"Global SHAP Importance ({shap_m.upper()})", color="Mean |SHAP Value|", color_continuous_scale="Viridis"), width="stretch")
+                    fig_g = px.bar(g_shap.head(8).iloc[::-1], x="Mean |SHAP Value|", y="Feature", orientation="h", color="Mean |SHAP Value|", color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]])
+                    _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})")
+                    st.plotly_chart(fig_g, width="stretch")
             with s2:
                 wf_steps = wf["steps"]
                 wf_labels = ["E[f(x)] Baseline"] + [st_s["label"] for st_s in wf_steps] + ["f(x) Prediction"]
@@ -493,17 +631,16 @@ with tab_xai:
                     y=wf_values,
                     text=[f"{v:+.2f}" if m == "relative" else f"{v:.2f}" for v, m in zip(wf_values, wf_measures)],
                     textposition="outside",
-                    increasing=dict(marker=dict(color="#ef4444")),
-                    decreasing=dict(marker=dict(color="#38bdf8")),
-                    totals=dict(marker=dict(color="#22c55e")),
+                    increasing=dict(marker=dict(color="#F45B69")),
+                    decreasing=dict(marker=dict(color="#4CC9B0")),
+                    totals=dict(marker=dict(color="#7AA2F7")),
                 ))
                 fig_wf.update_layout(
-                    title=f"SHAP Waterfall ({shap_m.upper()}): E[f(x)]={wf['base_value']:.2f} ➔ f(x)={wf['prediction']:.2f}",
                     xaxis_tickangle=-25,
                     yaxis=dict(range=[y_min - y_pad, y_max + y_pad]),
-                    showlegend=False,
-                    margin=dict(t=50, b=90),
                 )
+                _style_plotly_fig(fig_wf, title=f"SHAP Waterfall ({shap_m.upper()}): E[f(x)]={wf['base_value']:.2f} -> f(x)={wf['prediction']:.2f}", show_legend=False)
+                fig_wf.update_layout(margin=dict(t=52, b=90, l=42, r=20))
                 st.plotly_chart(fig_wf, width="stretch")
 
             s3, s4 = st.columns(2)
@@ -514,13 +651,13 @@ with tab_xai:
                         x="SHAP Value",
                         y="Y Pos",
                         color="Normalized Feature Value",
-                        color_continuous_scale="RdBu_r",
+                        color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
                         hover_data={"Feature": True, "Raw Value": True, "SHAP Value": True, "Y Pos": False, "Normalized Feature Value": False},
-                        title=f"SHAP Beeswarm Summary ({shap_m.upper()} | Blue=Low ➔ Red=High)",
                     )
-                    fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(255,255,255,0.45)")
+                    fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
                     fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(bee_order))), ticktext=bee_order, title="")
-                    fig_bee.update_traces(marker=dict(size=6, opacity=0.78))
+                    fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
+                    _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()} | Teal=Low, Coral=High)")
                     st.plotly_chart(fig_bee, width="stretch")
             with s4:
                 if not dep_df.empty:
@@ -528,20 +665,20 @@ with tab_xai:
                         dep_df,
                         x="Feature Value",
                         y="SHAP Impact",
-                        title=f"SHAP Dependence: {dep_feat} ({shap_m.upper()})",
                         color="SHAP Impact",
-                        color_continuous_scale="RdBu_r",
+                        color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
                     )
-                    fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(255,255,255,0.4)")
+                    fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
+                    _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {dep_feat} ({shap_m.upper()})")
                     st.plotly_chart(fig_dep, width="stretch")
 
         _METRIC_COLORS = {
-            "temperature": "#38bdf8",
-            "humidity": "#a78bfa",
-            "aqi": "#f59e0b",
-            "uv_index": "#ef4444",
-            "wind_speed": "#14b8a6",
-            "precipitation": "#60a5fa",
+            "temperature": "#F2994A",
+            "humidity": "#7AA2F7",
+            "aqi": "#EAB308",
+            "uv_index": "#F45B69",
+            "wind_speed": "#4CC9B0",
+            "precipitation": "#5B9BD5",
         }
         _METRIC_LABELS = {
             "temperature": "Temp (°C)",
@@ -569,15 +706,17 @@ with tab_xai:
                         y=df_grid[col],
                         mode="lines+markers",
                         name=_METRIC_LABELS.get(col, col),
-                        line=dict(color=_METRIC_COLORS.get(col, "#38bdf8"), width=2.2),
+                        line=dict(color=_METRIC_COLORS.get(col, "#4CC9B0"), width=2.2),
                         marker=dict(size=4),
                         showlegend=False,
                     ),
                     row=r,
                     col=c,
                 )
-            fig.update_xaxes(title_text=x_title, row=2)
-            fig.update_layout(title=chart_title, height=430, margin=dict(t=55, b=30, l=35, r=20))
+            fig.update_xaxes(title_text=x_title, row=2, gridcolor="rgba(148, 163, 184, 0.10)")
+            fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.10)")
+            _style_plotly_fig(fig, title=chart_title, height=430)
+            fig.update_layout(margin=dict(t=55, b=30, l=35, r=20))
             return fig
 
         e3, e4 = st.columns(2)
@@ -593,10 +732,9 @@ with tab_xai:
         acf_left, acf_right = st.columns([1.15, 1])
         with acf_left:
             acf_melt = acf_df.melt(id_vars="Lag", var_name="Metric", value_name="Autocorrelation")
-            st.plotly_chart(
-                px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", title="Autocorrelation (ACF) at 1h..48h Lags"),
-                width="stretch",
-            )
+            fig_acf = px.bar(acf_melt, x="Lag", y="Autocorrelation", color="Metric", barmode="group", color_discrete_map=_METRIC_COLORS)
+            _style_plotly_fig(fig_acf, title="Autocorrelation (ACF) at 1h..48h Lags")
+            st.plotly_chart(fig_acf, width="stretch")
         with acf_right:
             st.dataframe(acf_df, width="stretch", hide_index=True)
 
@@ -672,7 +810,7 @@ def _render_ledger_section(
 
 with tab_obs:
     try:
-        st.subheader("🛡️ Drift Surveillance, Agent Calls & Failure Logs")
+        st.subheader("Drift Surveillance, Agent Calls & Failure Logs")
         d1, d2, d3 = st.columns(3)
         ks_p = state.get("data_drift_pvalue")
         ks_p_str = ("p < 1e-4" if ks_p < 1e-4 else f"p={ks_p:.4f}") if ks_p is not None else "Threshold: < 0.65"
@@ -682,7 +820,7 @@ with tab_obs:
         d2.metric("Model Error Drift (Rolling 24h)", f"{state.get('model_drift_score', 0.0):.3f}", "Threshold: < 1.50")
         d3.metric("Retrain Status", "TRIGGERED" if state.get("drift_detected") else "HEALTHY (IDLE)")
         if state.get("team_drift_alert"):
-            st.error(f"📣 **Team Alert Dispatched:** {state['team_drift_alert']}")
+            st.error(f"**Team Alert Dispatched:** {state['team_drift_alert']}")
         if state.get("drift_breakdown"):
             st.markdown("**5-Metric KS Statistical Surveillance (7d Live vs 30d Baseline)**")
             st.dataframe(pd.DataFrame(state["drift_breakdown"]), width="stretch", hide_index=True)
@@ -690,15 +828,15 @@ with tab_obs:
         if "sim_feedback" in st.session_state:
             st.info(st.session_state.pop("sim_feedback"))
 
-        with st.expander("🧪 Live Verification & Error Simulation Lab (Test Alerts, Drift & LLM Fallback)"):
+        with st.expander("Verification & Failure Simulation Lab (Alerts, Drift & LLM Fallback)"):
             st.caption(
-                "Use these controlled triggers to verify fail-safe behaviors and real-time logging without modifying production schedules or API keys."
+                "Controlled triggers to verify fail-safe fallbacks and logging without altering production schedules or API keys."
             )
             b1, b2, b3, b4 = st.columns(4)
-            if b1.button("🚨 Simulate Hazard Alerts", width="stretch"):
+            if b1.button("Simulate Hazard Alerts", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
-                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                    st.session_state["sim_feedback"] = f"Rate limit: {msg}"
                 else:
                     extreme = {
                         "aqi": 215.0, "temperature": 38.5, "precipitation": 14.0,
@@ -712,13 +850,13 @@ with tab_obs:
                     sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["skip_llm"] = False
                     st.session_state["agent_state"] = sim_state
-                    st.session_state["sim_feedback"] = f"🚨 Triggered {len(sim_state['alerts'])} hazard alerts (zero LLM spend)! Switch to 'Forecast, News Report & Alerts' tab or check KPI cards above."
+                    st.session_state["sim_feedback"] = f"Triggered {len(sim_state['alerts'])} simulated hazard alerts (zero LLM spend). Open 'Forecast & Briefings' tab to inspect."
                 st.rerun()
 
-            if b2.button("⚠️ Inject Drift Error", width="stretch"):
+            if b2.button("Inject Drift Error", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
-                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                    st.session_state["sim_feedback"] = f"Rate limit: {msg}"
                 else:
                     sim_state = dict(state)
                     sim_state["simulate_drift_spike"] = True
@@ -726,32 +864,32 @@ with tab_obs:
                     sim_state["simulate_drift_spike"] = False
                     st.session_state["agent_state"] = sim_state
                     st.session_state["sim_feedback"] = (
-                        f"⚠️ Drift error injected (+15°C shift)! KS={sim_state.get('data_drift_score'):.3f}, "
+                        f"Drift error injected (+15°C shift): KS={sim_state.get('data_drift_score'):.3f}, "
                         f"Model Error={sim_state.get('model_drift_score'):.3f}, Retrain=TRIGGERED. Inspect Drift Log below."
                     )
                 st.rerun()
 
-            if b3.button("🤖 Simulate LLM Failure", width="stretch"):
+            if b3.button("Simulate LLM Failure", width="stretch"):
                 allowed, msg = _allow_action("sim_lab", cooldown_sec=10, max_per_session=12)
                 if not allowed:
-                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                    st.session_state["sim_feedback"] = f"Rate limit: {msg}"
                 else:
                     sim_state = dict(state)
                     sim_state["simulate_llm_failure"] = True
                     sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["simulate_llm_failure"] = False
                     st.session_state["agent_state"] = sim_state
-                    st.session_state["sim_feedback"] = "🤖 Simulated Groq API failure! Deterministic fallback activated with zero downtime & logged in Failed Agent Calls below."
+                    st.session_state["sim_feedback"] = "Simulated Groq API outage: deterministic fallback executed with zero downtime and logged in Failed Agent Calls."
                 st.rerun()
 
-            if b4.button("🔄 Restore Live State", width="stretch"):
+            if b4.button("Restore Live State", width="stretch"):
                 allowed, msg = _allow_action("live_refresh", cooldown_sec=15, max_per_session=15)
                 if not allowed:
-                    st.session_state["sim_feedback"] = f"⏳ {msg}"
+                    st.session_state["sim_feedback"] = f"Rate limit: {msg}"
                 else:
                     _get_shared_agent_state.clear()
                     st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
-                    st.session_state["sim_feedback"] = "✅ Restored clean live New York pipeline state."
+                    st.session_state["sim_feedback"] = "Restored clean live New York pipeline state."
                 st.rerun()
 
         o1, o2 = st.columns(2)
