@@ -245,7 +245,7 @@ def _format_table_cell(
     if val is None or (isinstance(val, float) and pd.isna(val)):
         return '<span class="aw-muted">—</span>', "aw-num", ""
 
-    raw_str = _strip_ui_emojis(str(val).strip())
+    raw_str = re.sub(r"\s+", " ", _strip_ui_emojis(str(val))).strip()
     if raw_str in ("", "-", "nan", "None"):
         return '<span class="aw-muted">—</span>', "aw-num", ""
 
@@ -330,11 +330,11 @@ def _format_table_cell(
     if isinstance(val, (int, float)):
         return html.escape(f"{val:,}" if isinstance(val, int) and abs(val) >= 1000 else str(val)), "aw-num", ""
 
-    if compact_text and len(raw_str) > 96:
-        short_s = raw_str[:93] + "…"
-        return f'<span class="aw-wrap" title="{html.escape(raw_str, quote=True)}">{html.escape(short_s)}</span>', "", ""
+    if compact_text and len(raw_str) > 84:
+        short_s = raw_str[:81] + "…"
+        return html.escape(short_s), "aw-wrap", ""
 
-    cls = "aw-wrap" if len(raw_str) > 28 else ""
+    cls = "aw-wrap" if len(raw_str) > 22 else ""
     return html.escape(raw_str), cls, td_style
 
 
@@ -584,15 +584,17 @@ st.markdown(
     .aw-tbl thead th {
         background: linear-gradient(180deg, #1C2738 0%, #131C2A 100%);
         color: #A6B8CE;
-        font-size: 0.71rem;
+        font-size: 0.69rem;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.055em;
+        letter-spacing: 0.045em;
         text-align: left;
-        padding: 0.72rem 0.78rem;
+        padding: 0.62rem 0.58rem;
         border-bottom: 1.5px solid rgba(76, 201, 176, 0.42);
         border-right: 1px solid rgba(148, 163, 184, 0.11);
-        white-space: nowrap;
+        white-space: normal;
+        line-height: 1.25;
+        vertical-align: bottom;
     }
     .aw-tbl thead th:last-child, .aw-tbl tbody td:last-child {
         border-right: none;
@@ -613,10 +615,11 @@ st.markdown(
         background: linear-gradient(90deg, rgba(76, 201, 176, 0.14) 0%, rgba(19, 29, 44, 0.92) 100%) !important;
     }
     .aw-tbl tbody td {
-        padding: 0.62rem 0.78rem;
+        padding: 0.56rem 0.58rem;
         border-bottom: 1px solid rgba(148, 163, 184, 0.13);
         border-right: 1px solid rgba(148, 163, 184, 0.08);
         font-variant-numeric: tabular-nums;
+        font-size: 0.81rem;
         vertical-align: middle;
         white-space: nowrap;
     }
@@ -625,8 +628,9 @@ st.markdown(
     }
     .aw-tbl tbody td.aw-wrap {
         white-space: normal;
-        min-width: 150px;
-        max-width: 300px;
+        min-width: 110px;
+        max-width: 220px;
+        line-height: 1.38;
         overflow-wrap: anywhere;
     }
     .aw-tbl tbody td.aw-lead {
@@ -663,10 +667,10 @@ st.markdown(
     .aw-pair-main { color: #F1F5F9; font-weight: 600; }
     .aw-pair-sep { color: #475569; font-size: 0.78rem; }
     .aw-pair-sub { color: #8B9BB0; font-size: 0.79rem; }
-    .aw-gain { display: flex; flex-direction: column; align-items: flex-end; gap: 0.24rem; min-width: 78px; }
+    .aw-gain { display: flex; flex-direction: column; align-items: flex-end; gap: 0.22rem; min-width: 62px; }
     .aw-txt-good { color: #5CE1C6; font-weight: 600; }
     .aw-txt-alert { color: #F87985; font-weight: 600; }
-    .aw-bar-track { width: 76px; height: 5px; background: rgba(148, 163, 184, 0.16); border-radius: 999px; overflow: hidden; }
+    .aw-bar-track { width: 62px; height: 5px; background: rgba(148, 163, 184, 0.16); border-radius: 999px; overflow: hidden; }
     .aw-bar-fill { height: 100%; border-radius: 999px; }
     .aw-bar-good { background: linear-gradient(90deg, #348E7D 0%, #5CE1C6 100%); }
     .aw-bar-alert { background: linear-gradient(90deg, #C73E4C 0%, #F87985 100%); }
@@ -750,6 +754,7 @@ st.markdown(
         .aw-tbl tbody td:last-child {
             border-bottom: none;
         }
+        .aw-badge { white-space: normal; text-align: right; line-height: 1.3; max-width: 100%; overflow-wrap: anywhere; }
         .aw-gain { align-items: flex-end; }
     }
     </style>
