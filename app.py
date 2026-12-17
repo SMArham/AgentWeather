@@ -245,7 +245,8 @@ def _format_table_cell(
         )
 
     if col_low == "agent":
-        tone = "good" if "report" in raw_str.lower() else ("info" if "alert" in raw_str.lower() else "warn")
+        low_a = raw_str.lower()
+        tone = "good" if "report" in low_a else ("info" if ("alert" in low_a or "copilot" in low_a) else "warn")
         return _badge_html(raw_str, tone), "", ""
 
     if col_low in ("time (pkt)", "timestamp"):
@@ -301,7 +302,7 @@ def _format_table_cell(
         bg = f"rgba(76, 201, 176, {alpha})" if float(val) >= 0 else f"rgba(244, 91, 105, {alpha})"
         return f"<strong>{float(val):.3f}</strong>", "aw-num aw-heat", f"background:{bg};"
 
-    if "/" in raw_str and re.search(r"\d", raw_str) and not raw_str.startswith("http"):
+    if re.fullmatch(r"[+-]?(?:\d[\d.,%-]*|-)\s*/\s*[+-]?(?:\d[\d.,%-]*|-)", raw_str):
         parts = [p.strip() for p in raw_str.split("/", 1)]
         if len(parts) == 2 and parts[0] and parts[1]:
             return (
@@ -314,9 +315,13 @@ def _format_table_cell(
     if isinstance(val, (int, float)):
         return html.escape(f"{val:,}" if isinstance(val, int) and abs(val) >= 1000 else str(val)), "aw-num", ""
 
-    if compact_text and len(raw_str) > 84:
-        short_s = raw_str[:81] + "…"
-        return html.escape(short_s), "aw-wrap", ""
+    if compact_text:
+        clean_txt = re.sub(r"[#*`]+", "", raw_str)
+        clean_txt = re.sub(r"(?:^|\s)[-*]\s+", " ", clean_txt)
+        clean_txt = re.sub(r"\s+", " ", clean_txt).strip()
+        if len(clean_txt) > 84:
+            clean_txt = clean_txt[:81] + "…"
+        return html.escape(clean_txt), "aw-wrap", ""
 
     cls = "aw-wrap" if len(raw_str) > 22 else ""
     return html.escape(raw_str), cls, td_style
