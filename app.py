@@ -78,8 +78,6 @@ from eda import (
 )
 from utils import (
     TARGET_CITY,
-    TARGET_LAT,
-    TARGET_LON,
     get_pkt_now,
     read_merged_ledger_records,
     sanitize_error,
@@ -753,19 +751,17 @@ pkt_now = get_pkt_now()
 col_h1, col_h2 = st.columns([3.2, 1])
 with col_h1:
     st.title("AgentWeather — New York")
-    st.caption(
-        f"New York, NY ({TARGET_LAT}° N, {TARGET_LON}° W) · Live & 2-Year History · PKT (UTC+5)"
-    )
+    st.caption("New York, NY · Forecasts in PKT (UTC+5)")
 with col_h2:
     st.metric("Local Clock (PKT)", pkt_now.strftime("%I:%M %p"), delta=pkt_now.strftime("%d %b %Y"), delta_color="off")
 
 # Sidebar Status & Controls
 st.sidebar.header("Pipeline Controls")
-st.sidebar.info(f"**Target City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hopsworks (`Agent_Weather1`)")
-refresh_btn = st.sidebar.button("Run LangGraph Cycle", type="primary", width="stretch")
+st.sidebar.info(f"**City:** {TARGET_CITY}, USA\n\n**Feature Store:** Hopsworks")
+refresh_btn = st.sidebar.button("Refresh Forecast", type="primary", width="stretch")
 
 if "agent_state" not in st.session_state:
-    with st.spinner("Loading AgentWeather New York Dashboard..."):
+    with st.spinner("Loading dashboard..."):
         try:
             st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
         except Exception as e:
@@ -776,7 +772,7 @@ elif refresh_btn:
     if not allowed:
         st.sidebar.warning(msg)
     else:
-        with st.spinner("Running LangGraph Pipeline (Forecast -> Alert -> Weather Report -> Drift)..."):
+        with st.spinner("Refreshing 24h forecast and agents..."):
             try:
                 _get_shared_agent_state.clear()
                 st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
@@ -804,12 +800,16 @@ k4, k5, k6 = st.columns(3)
 
 aqi_val = forecast.get("aqi", 40)
 aqi_label = "Good" if aqi_val <= 50 else "Moderate" if aqi_val <= 100 else "Unhealthy (Sensitive)" if aqi_val <= 150 else "Hazardous"
+hum_val = forecast.get("humidity", 60)
+hum_label = "Dry" if hum_val < 35 else "Comfortable" if hum_val <= 70 else "Humid"
+uv_val = forecast.get("uv_index", 2.0)
+uv_label = "Low UV" if uv_val < 3 else "Moderate UV" if uv_val < 6 else "High UV" if uv_val < 8 else "Very High UV"
 k1.metric("Air Quality Index (AQI)", f"{aqi_val:.0f}", delta=aqi_label, delta_color="inverse")
-k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C", delta="24h Forecast", delta_color="off")
-k3.metric("Precipitation & Rain", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain Chance", delta_color="off")
+k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C")
+k3.metric("Precipitation & Rain", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain", delta_color="off")
 
-k4.metric("Relative Humidity", f"{forecast.get('humidity', 60):.0f} %", delta="Moisture Level", delta_color="off")
-k5.metric("UV Index", f"{forecast.get('uv_index', 2.0):.1f}", delta="Solar Exposure", delta_color="off")
+k4.metric("Relative Humidity", f"{hum_val:.0f} %", delta=hum_label, delta_color="off")
+k5.metric("UV Index", f"{uv_val:.1f}", delta=uv_label, delta_color="off")
 k6.metric("Wind Speed", f"{forecast.get('wind_speed', 4.0):.1f} m/s", delta=f"{forecast.get('wind_deg', 270):.0f}° Direction", delta_color="off")
 
 st.divider()
@@ -825,7 +825,6 @@ tab_main, tab_models, tab_xai, tab_obs = st.tabs([
 with tab_main:
     try:
         st.markdown(_strip_ui_emojis(state.get("weather_report", "Report pending...")))
-        st.caption(f"Report Quality Score: **{state.get('report_quality_score', 100)}/100**")
 
         st.divider()
         st.markdown("### Hazard Alerts & Agent Activity")
@@ -834,14 +833,14 @@ with tab_main:
             if state.get("alert_summary"):
                 st.info(f"**Safety Advisory:** {state['alert_summary']}")
             for a in alerts:
-                drv = f"\n\n*Top SHAP Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
+                drv = f"\n\n*Drivers:* `{a['drivers']}`" if a.get("drivers") else ""
                 st.warning(f"**[{a['level']}]** (*{a['target_group']}*) — {a['message']}\n\n*Action:* {a['recommendation']}{drv}")
         else:
             st.success("No hazards triggered across all 6 metrics.")
         agent_logs = state.get("agent_logs", [])
-        node_names = " -> ".join(str(x.get("agent", "")) for x in agent_logs if x.get("agent"))
+        node_names = " · ".join(str(x.get("agent", "")).replace("Agent", "") for x in agent_logs if x.get("agent"))
         if node_names:
-            st.caption(f"**Pipeline Nodes:** `{node_names}`")
+            st.caption(f"**Agents:** {node_names}")
 
         st.divider()
         st.subheader("24-Hour Hourly Forecast (PKT)")
@@ -925,8 +924,7 @@ with tab_main:
                 if msg_item["role"] == "user":
                     st.markdown(f"**You:** {safe_content}")
                 else:
-                    tools_tag = f" *(Tools: `{', '.join(msg_item['tools'])}` · {msg_item.get('latency', 0)}s)*" if msg_item.get("tools") else ""
-                    st.info(f"**Copilot:**{tools_tag}\n\n{safe_content}")
+                    st.info(f"**Copilot:**\n\n{safe_content}")
     except Exception as e:
         st.warning(f"Forecast display encountered a recoverable error: {sanitize_error(e)}")
 
@@ -975,7 +973,7 @@ with tab_models:
             _render_presentable_table(pd.DataFrame(rows_diag))
 
             st.divider()
-            sel_m = st.selectbox("Select Metric for Detailed Breakdown:", list(report.keys()), key="model_breakdown_m")
+            sel_m = st.selectbox("Select Metric for Detailed Breakdown:", list(report.keys()), format_func=lambda m: _METRIC_DISPLAY.get(m, m), key="model_breakdown_m")
             if sel_m and "all_families" in report[sel_m]:
                 fam_map = dict(report[sel_m]["all_families"])
                 fam_map["24h Naive Persistence Baseline"] = report[sel_m]["naive_baseline_scores"]
@@ -987,7 +985,7 @@ with tab_models:
                     "adj_r2": "Adjusted R²",
                 })
                 ordered_cols = [c for c in ["Model Family", "Validation RMSE", "Validation MAE", "Validation R²", "Adjusted R²"] if c in fam_df.columns]
-                st.markdown(f"**Model Family Breakdown ({sel_m.upper()})**")
+                st.markdown(f"**Model Family Breakdown — {_METRIC_DISPLAY.get(sel_m, sel_m.upper())}**")
                 best_fam = fam_df.loc[fam_df["Validation RMSE"].astype(float).idxmin(), "Model Family"] if not fam_df.empty else None
                 _render_presentable_table(fam_df[ordered_cols], winner_col="Model Family", winner_val=str(best_fam) if best_fam else None)
 
@@ -1023,7 +1021,7 @@ with tab_models:
                     "Test Gain vs Naive": f"+{d_sel.get('improvement_pct', 0.0)}% (Val)",
                 })
                 if len(h_rows) > 1:
-                    st.markdown(f"**Hourly Error Progression ({sel_m.upper()}: +1h to +24h)**")
+                    st.markdown(f"**Hourly Error Progression — {_METRIC_DISPLAY.get(sel_m, sel_m.upper())} (+1h to +24h)**")
                     _render_presentable_table(pd.DataFrame(h_rows), bar_cols={"Test Gain vs Naive"}, winner_col="Horizon", winner_val="+24h")
         except Exception as e:
             st.error(f"Could not load model benchmarks: {sanitize_error(e)}")
@@ -1051,9 +1049,10 @@ with tab_xai:
         _render_chart(fig_corr)
 
         st.divider()
-        dist_m = st.selectbox("3. Historical Distribution & Monthly Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="eda_d")
+        dist_m = st.selectbox("3. Historical Distribution & Monthly Spread:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], format_func=lambda m: _METRIC_DISPLAY.get(m, m), key="eda_d")
+        dist_label = _METRIC_DISPLAY.get(dist_m, dist_m.upper())
         fig_hist = px.histogram(df_eda, x=dist_m, nbins=40, color_discrete_sequence=["#4CC9B0"])
-        _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_m.upper()}", height=360, bottom_margin=52)
+        _style_plotly_fig(fig_hist, title=f"2-Year Distribution: {dist_label}", height=360, bottom_margin=52)
         _render_chart(fig_hist)
         box_df = get_monthly_boxplot_frame(df_eda, dist_m)
         if not box_df.empty:
@@ -1064,16 +1063,17 @@ with tab_xai:
                 category_orders={"Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]},
                 color_discrete_sequence=["#7AA2F7"],
             )
-            _style_plotly_fig(fig_box, title=f"Monthly Seasonal Boxplot: {dist_m.upper()}", height=360, bottom_margin=52)
+            _style_plotly_fig(fig_box, title=f"Monthly Seasonal Spread: {dist_label}", height=360, bottom_margin=52)
             _render_chart(fig_box)
 
         st.divider()
-        shap_m = st.selectbox("4. SHAP Model Explanation Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], key="shap_m")
+        shap_m = st.selectbox("4. SHAP Explainability Metric:", ["temperature", "humidity", "aqi", "uv_index", "wind_speed", "precipitation"], format_func=lambda m: _METRIC_DISPLAY.get(m, m), key="shap_m")
+        shap_label = _METRIC_DISPLAY.get(shap_m, shap_m.upper())
         try:
             shap_bundle = _load_shap_bundle(shap_m)
         except Exception as shap_err:
             shap_bundle = None
-            st.warning(f"SHAP visualization paused for {shap_m.upper()}: {sanitize_error(shap_err)}")
+            st.warning(f"SHAP visualization paused for {shap_label}: {sanitize_error(shap_err)}")
         if shap_bundle:
             g_shap = shap_bundle["global_df"]
             wf = shap_bundle["waterfall"]
@@ -1095,7 +1095,7 @@ with tab_xai:
                     color_continuous_scale=[[0.0, "#234952"], [0.5, "#3E9B8F"], [1.0, "#4CC9B0"]],
                 )
                 fig_g.update_yaxes(title="")
-                _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_m.upper()})", height=370, bottom_margin=64)
+                _style_plotly_fig(fig_g, title=f"Global SHAP Importance ({shap_label})", height=370, bottom_margin=64)
                 _render_chart(fig_g)
 
             wf_steps = wf["steps"]
@@ -1129,7 +1129,7 @@ with tab_xai:
             )
             _style_plotly_fig(
                 fig_wf,
-                title=f"SHAP Waterfall ({shap_m.upper()}): {wf['base_value']:.1f} to {wf['prediction']:.1f}",
+                title=f"SHAP Waterfall ({shap_label}): {wf['base_value']:.1f} to {wf['prediction']:.1f}",
                 height=380,
                 show_legend=False,
                 bottom_margin=72,
@@ -1150,7 +1150,7 @@ with tab_xai:
                 fig_bee.add_vline(x=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
                 fig_bee.update_yaxes(tickmode="array", tickvals=list(range(len(short_bee_order))), ticktext=short_bee_order, title="", automargin=True)
                 fig_bee.update_traces(marker=dict(size=6, opacity=0.80))
-                _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_m.upper()})", height=370, bottom_margin=56)
+                _style_plotly_fig(fig_bee, title=f"SHAP Beeswarm ({shap_label})", height=370, bottom_margin=56)
                 _render_chart(fig_bee)
 
             if not dep_df.empty:
@@ -1162,7 +1162,7 @@ with tab_xai:
                     color_continuous_scale=[[0.0, "#4CC9B0"], [0.5, "#64748B"], [1.0, "#F45B69"]],
                 )
                 fig_dep.add_hline(y=0, line_dash="dash", line_color="rgba(237,242,247,0.35)")
-                _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_m.upper()})", height=360, bottom_margin=56)
+                _style_plotly_fig(fig_dep, title=f"SHAP Dependence: {_short_feat_label(dep_feat)} ({shap_label})", height=360, bottom_margin=56)
                 _render_chart(fig_dep)
 
         def _plot_6metric_grid(df_grid: pd.DataFrame, x_title: str, chart_title: str) -> go.Figure:
@@ -1222,13 +1222,11 @@ with tab_xai:
         imputed_rows = int(df_eda["is_imputed"].sum()) if "is_imputed" in df_eda.columns else 0
         q1, q2 = st.columns(2)
         q3, q4 = st.columns(2)
-        q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", delta=f"{imputed_rows} imputed (excluded)", delta_color="off")
-        q2.metric("1–3h AQI Log-Scale RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
+        q1.metric("Hourly Aligned Rows", f"{len(df_eda):,}", delta=f"{imputed_rows} imputed", delta_color="off")
+        q2.metric("1–3h AQI Log RMSE", f"{val_imp['short_aqi_log_rmse']}", delta=f"Linear: {val_imp['short_aqi_linear_rmse']}", delta_color="off")
         q3.metric("4–24h Yesterday RMSE", f"{val_imp['medium_aqi_rmse']}", delta=f"MAE: {val_imp['medium_aqi_mae']}", delta_color="off")
-        q4.metric("High-AQI (>=140) Peak Recall", f"{val_imp['peak_alert_recall_pct']}%", delta=f"Near-alert: {val_imp['peak_near_alert_recall_pct']}%", delta_color="off")
-        st.caption(
-            f"**Feature Store:** Hopsworks `agent_weather_features` · {state.get('feature_count', 30)} Engineered Features"
-        )
+        q4.metric("High-AQI (>=140) Recall", f"{val_imp['peak_alert_recall_pct']}%", delta=f"Near-alert: {val_imp['peak_near_alert_recall_pct']}%", delta_color="off")
+        st.caption(f"**Feature Store:** Hopsworks · {state.get('feature_count', 30)} Features")
     except Exception as e:
         st.warning(f"EDA/SHAP display paused: {sanitize_error(e)}")
 
@@ -1311,7 +1309,7 @@ with tab_obs:
                     sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["skip_llm"] = False
                     st.session_state["agent_state"] = sim_state
-                    st.session_state["sim_feedback"] = f"Triggered {len(sim_state['alerts'])} simulated hazard alerts (zero LLM spend). Open 'Forecast & Briefings' tab to inspect."
+                    st.session_state["sim_feedback"] = f"Triggered {len(sim_state['alerts'])} simulated hazard alerts. View on Forecast & Briefings tab."
                 st.rerun()
 
             if b2.button("Inject Drift Error", width="stretch"):
@@ -1325,8 +1323,8 @@ with tab_obs:
                     sim_state["simulate_drift_spike"] = False
                     st.session_state["agent_state"] = sim_state
                     st.session_state["sim_feedback"] = (
-                        f"Drift error injected (+15°C shift): KS={sim_state.get('data_drift_score'):.3f}, "
-                        f"Model Error={sim_state.get('model_drift_score'):.3f}, Retrain=TRIGGERED. Inspect Drift Log below."
+                        f"Drift injected (+15°C shift): KS={sim_state.get('data_drift_score'):.3f}, "
+                        f"Model Drift={sim_state.get('model_drift_score'):.3f}. See Drift Events Log below."
                     )
                 st.rerun()
 
@@ -1340,7 +1338,7 @@ with tab_obs:
                     sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["simulate_llm_failure"] = False
                     st.session_state["agent_state"] = sim_state
-                    st.session_state["sim_feedback"] = "Simulated Groq API outage: deterministic fallback executed with zero downtime and logged in Failed Agent Calls."
+                    st.session_state["sim_feedback"] = "Simulated API outage: fallback report used and logged in Failed Agent Calls."
                 st.rerun()
 
             if b4.button("Restore Live State", width="stretch"):
@@ -1350,7 +1348,7 @@ with tab_obs:
                 else:
                     _get_shared_agent_state.clear()
                     st.session_state["agent_state"] = dict(_get_shared_agent_state(TARGET_CITY))
-                    st.session_state["sim_feedback"] = "Restored clean live New York pipeline state."
+                    st.session_state["sim_feedback"] = "Live state restored."
                 st.rerun()
 
         st.divider()
