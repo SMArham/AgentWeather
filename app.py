@@ -173,7 +173,7 @@ _METRIC_LABELS = {
 }
 _LEDGER_COL_MAP = {
     "timestamp": "Time (PKT)",
-    "agent": "Agent",
+    "agent": "Source / Agent",
     "metric": "Metric",
     "drift_type": "Drift Check",
     "score": "Score",
@@ -243,7 +243,7 @@ def _format_table_cell(
             "",
         )
 
-    if col_low == "agent":
+    if col_low in ("agent", "source / agent"):
         low_a = raw_str.lower()
         tone = "good" if "report" in low_a else ("info" if ("alert" in low_a or "copilot" in low_a) else "warn")
         return _badge_html(raw_str, tone), "", ""
@@ -1344,12 +1344,12 @@ with tab_obs:
         _render_ledger_section("Agent Call Log", "agent_call_log", AGENT_CALL_LOG_FILE, limit=8)
         _render_ledger_section("Forecast Ledger", "forecast_ledger", FORECAST_LEDGER_FILE, limit=6, flatten_predictions=True)
         _render_ledger_section(
-            "Failed Agent Calls",
+            "Failed API & Agent Calls",
             "failure_log",
             FAILURE_LOG_FILE,
             limit=8,
-            empty_msg="No failed agent calls recorded.",
-            alert_prefix="failed call(s) logged (Fallback active).",
+            empty_msg="No failed API or agent calls recorded.",
+            alert_prefix="failed API/agent call(s) logged (Fallback active).",
         )
     except Exception as e:
         st.warning(f"Observability tab encountered a recoverable error: {sanitize_error(e)}")

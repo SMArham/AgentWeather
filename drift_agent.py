@@ -12,6 +12,7 @@ import pandas as pd
 from scipy.stats import ks_2samp
 from state import AgentWeatherState
 from utils import (
+    log_agent_call,
     log_drift_event,
     read_merged_ledger_records,
     get_secret,
@@ -125,6 +126,14 @@ def _notify_team_on_drift(metric: str, drift_type: str, score: float, threshold:
                 pass
         except Exception as e:
             print(f"[Team Webhook Note] {sanitize_error(e)}")
+            log_agent_call(
+                "TeamWebhook",
+                f"POST drift alert ({metric})",
+                "Retain drift alert in Drift Log & UI",
+                0.0,
+                status="FAILED_FALLBACK",
+                error=e,
+            )
     return msg
 
 

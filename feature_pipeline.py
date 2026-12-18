@@ -24,6 +24,7 @@ from utils import (
     get_secret,
     safe_fg_read,
     hydrate_cache_from_bootstrap,
+    log_agent_call,
     log_drift_event,
     log_source_provenance,
     CACHE_DIR,
@@ -454,8 +455,9 @@ def run_feature_pipeline(
     if not force_backfill:
         hydrate_cache_from_bootstrap(include_models=False)
     print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Ingesting and aligning features for {city}...")
-    w_raw = fetch_raw_openweather(city)
-    a_raw = fetch_raw_aqicn(city)
+    cloud_sync = not skip_hopsworks_write
+    w_raw = fetch_raw_openweather(city, sync_cloud=cloud_sync)
+    a_raw = fetch_raw_aqicn(city, sync_cloud=cloud_sync)
 
     # Source-priority AQI fusion: AQICN_Live -> Open-Meteo_Live -> fallback
     w_src = str(w_raw.get("source", "OpenWeather_Simulated"))
@@ -548,6 +550,8 @@ def run_feature_pipeline(
     )
 
     cloud_sync = not skip_hopsworks_write
+    fallback_reasons = [str(r) for r in (w_raw.get("fallback_reason"), a_raw.get("fallback_reason")) if r]
+    reason_txt = " | ".join(fallback_reasons) if fallback_reasons else None
     log_source_provenance(
         hour_utc=current_hour_utc.isoformat(),
         city=city,
@@ -557,6 +561,8 @@ def run_feature_pipeline(
         backup_used=backup_used,
         anomaly_flags_count=val_stats["out_of_range_nullified"],
         missing_hours_detected=val_stats["missing_hours_detected"],
+        aqicn_age_minutes=a_raw.get("age_minutes"),
+        fallback_reason=reason_txt,
         sync_cloud=cloud_sync,
     )
     anomaly_total = int(val_stats["out_of_range_nullified"]) + int(val_stats["missing_hours_detected"])
@@ -565,9 +571,11 @@ def run_feature_pipeline(
         outage_notes.append(f"AllLiveDown->{w_src}/{aqi_src}")
     else:
         if get_secret("OPENWEATHER_API_KEY") and w_src != "OpenWeather_Live":
-            outage_notes.append(f"OpenWeather->{w_src}")
+            ow_detail = f" ({w_raw['fallback_reason']})" if w_raw.get("fallback_reason") else ""
+            outage_notes.append(f"OpenWeather->{w_src}{ow_detail}")
         if get_secret("AQICN_API_TOKEN") and aqi_src != "AQICN_Live":
-            outage_notes.append(f"AQICN->{aqi_src}")
+            aq_detail = f" ({a_raw['fallback_reason']})" if a_raw.get("fallback_reason") else ""
+            outage_notes.append(f"AQICN->{aqi_src}{aq_detail}")
     if anomaly_total > 0:
         outage_notes.append(
             f"Anomalies={val_stats['out_of_range_nullified']},GapHours={val_stats['missing_hours_detected']}"
@@ -622,6 +630,15 @@ def run_feature_pipeline(
             print(f"Hopsworks Feature Group ({HOPSWORKS_FG_NAME}:v{HOPSWORKS_FG_VERSION}) synchronized ({len(df_upload)} rows).")
         except Exception as e:
             print(f"Hopsworks sync note: {e}")
+            log_agent_call(
+                "HopsworksAPI",
+                f"Sync Feature Group {HOPSWORKS_FG_NAME}:v{HOPSWORKS_FG_VERSION}",
+                "Retain local Feature Store CSV cache",
+                0.0,
+                status="FAILED_FALLBACK",
+                error=e,
+                sync_cloud=False,
+            )
 
     print(f"Feature pipeline complete! {len(df_features)} total clean hourly records in Feature Store.")
     return df_features

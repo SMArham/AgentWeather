@@ -38,12 +38,80 @@ from eda import compute_summary_statistics, compute_correlation_matrix, compute_
 
 
 def test_live_data_ingestion():
-    print("[TEST 1/6] Testing Live Weather & AQI Ingestion (New York)...")
-    data_w = fetch_raw_openweather(TARGET_CITY)
+    print("[TEST 1/6] Testing Live Weather & AQI Ingestion + Staleness/Outage Guards (New York)...")
+    data_w = fetch_raw_openweather(TARGET_CITY, sync_cloud=False)
     assert "temperature" in data_w and "humidity" in data_w, "Weather payload incomplete!"
-    data_a = fetch_raw_aqicn(TARGET_CITY)
+    data_a = fetch_raw_aqicn(TARGET_CITY, sync_cloud=False)
     assert "aqi" in data_a, "AQI payload incomplete!"
-    print(f"  ✓ Live New York Ingestion: {data_w['temperature']}°C ({data_w['source']}), {data_a['aqi']} AQI ({data_a['source']})")
+
+    # Isolated API scenario checks: Fresh AQICN vs Stale >3h AQICN vs '-' Glitch vs Stale OpenWeather
+    import tempfile
+    import requests
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import MagicMock, patch
+    import utils as _u
+
+    now_utc = datetime.now(timezone.utc)
+    fresh_iso = (now_utc - timedelta(minutes=75)).isoformat()
+    stale_iso = (now_utc - timedelta(hours=6)).isoformat()
+    stale_dt = int((now_utc - timedelta(hours=5)).timestamp())
+
+    def _mock_resp(code, body):
+        m = MagicMock()
+        m.status_code = code
+        m.json.return_value = body
+        return m
+
+    om_stub = {
+        "source": "Open-Meteo_Live", "temperature": 4.2, "humidity": 72.0,
+        "wind_speed": 3.1, "wind_deg": 250.0, "precipitation": 0.0,
+        "uv_index": 1.2, "aqi": 64.0, "timestamp": now_utc.isoformat(),
+    }
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_fail = os.path.join(tmpdir, "failure.jsonl")
+        tmp_calls = os.path.join(tmpdir, "calls.jsonl")
+        with (
+            patch.object(_u, "FAILURE_LOG_FILE", tmp_fail),
+            patch.object(_u, "AGENT_CALL_LOG_FILE", tmp_calls),
+            patch.object(_u, "fetch_open_meteo_live", return_value=dict(om_stub)),
+        ):
+            # A. Fresh AQICN (<3h) accepted as AQICN_Live with age_minutes
+            with patch("requests.get", return_value=_mock_resp(200, {
+                "status": "ok",
+                "data": {"aqi": 58, "time": {"iso": fresh_iso}, "city": {"name": "New York"}},
+            })):
+                ok_res = fetch_raw_aqicn(TARGET_CITY, api_token="test_tok", sync_cloud=False)
+                assert ok_res["source"] == "AQICN_Live" and ok_res["aqi"] == 58.0 and ok_res.get("age_minutes", 999) < 120.0
+
+            # B. Stale AQICN (>3h) rejected -> Open-Meteo backup + failure_log recorded
+            with patch("requests.get", return_value=_mock_resp(200, {
+                "status": "ok",
+                "data": {"aqi": 58, "time": {"iso": stale_iso}, "city": {"name": "New York"}},
+            })):
+                stale_res = fetch_raw_aqicn(TARGET_CITY, api_token="test_tok", sync_cloud=False)
+                assert stale_res["source"] == "Open-Meteo_Live" and "Stale AQICN" in stale_res.get("fallback_reason", "")
+
+            # C. AQICN '-' offline glitch rejected cleanly -> Open-Meteo backup
+            with patch("requests.get", return_value=_mock_resp(200, {
+                "status": "ok",
+                "data": {"aqi": "-", "time": {"iso": fresh_iso}},
+            })):
+                dash_res = fetch_raw_aqicn(TARGET_CITY, api_token="test_tok", sync_cloud=False)
+                assert dash_res["source"] == "Open-Meteo_Live" and "unavailable" in dash_res.get("fallback_reason", "").lower()
+
+            # D. Stale OpenWeather dt (>3h) rejected -> Open-Meteo backup + failure_log recorded
+            with patch("requests.get", return_value=_mock_resp(200, {
+                "dt": stale_dt, "main": {"temp": 10.0, "humidity": 60.0}, "wind": {"speed": 3.0},
+            })):
+                ow_stale = fetch_raw_openweather(TARGET_CITY, api_key="test_ow", sync_cloud=False)
+                assert ow_stale["source"] == "Open-Meteo_Live" and "Stale OpenWeather" in ow_stale.get("fallback_reason", "")
+
+            logged_failures = read_ledger_records(tmp_fail, limit=10)
+            comps = {r["agent"] for r in logged_failures}
+            assert "AQICNAPI" in comps and "OpenWeatherAPI" in comps, f"Missing API failures in failure_log: {logged_failures}"
+            assert all(r["status"] == "FAILED_FALLBACK" for r in logged_failures), "Expected FAILED_FALLBACK status!"
+
+    print(f"  ✓ Live Ingestion ({data_w['temperature']}°C {data_w['source']}, {data_a['aqi']} {data_a['source']}) + Stale/Error Fallback Guards verified.")
 
 
 def test_feature_store_crud_and_integrity():

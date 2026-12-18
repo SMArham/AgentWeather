@@ -159,6 +159,8 @@ def hydrate_cache_from_bootstrap(include_models: bool = True) -> None:
 
 _HOPSWORKS_PROJECT_CACHE = None
 _HOPSWORKS_LOGIN_FAILED_AT = 0.0
+_LAST_OM_FAIL_LOG_AT = 0.0
+MAX_SENSOR_STALE_HOURS = 3.0
 _HOPSWORKS_OBS_FG_CACHE = None
 _HOPSWORKS_LOCK = threading.RLock()
 _HOPSWORKS_LOG_LOCK = threading.Lock()
@@ -216,6 +218,15 @@ def get_hopsworks_project():
         except Exception as e:
             _HOPSWORKS_LOGIN_FAILED_AT = time.time()
             print(f"[Hopsworks] Running in local offline mode ({sanitize_error(e)}).")
+            log_agent_call(
+                "HopsworksAPI",
+                f"Connect project {project_name}",
+                "Fallback to local offline cache mode",
+                0.0,
+                status="FAILED_FALLBACK",
+                error=e,
+                sync_cloud=False,
+            )
             return None
 
 
@@ -274,24 +285,63 @@ TARGET_LAT = 40.7128
 TARGET_LON = -74.0060
 CITY_COORDS = {"New York": (TARGET_LAT, TARGET_LON)}
 
-def fetch_open_meteo_live(city: str = TARGET_CITY) -> Optional[Dict[str, Any]]:
+def _parse_aqicn_timestamp_utc(data: Dict[str, Any]) -> Optional[datetime]:
+    """Parses AQICN station timestamp accurately into UTC (prefers `time.iso` over local `time.v`)."""
+    t_info = data.get("time") or {}
+    raw_iso = t_info.get("iso")
+    if raw_iso:
+        try:
+            dt = datetime.fromisoformat(str(raw_iso).strip())
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            pass
+    raw_s = t_info.get("s")
+    raw_tz = t_info.get("tz", "+00:00")
+    if raw_s:
+        try:
+            dt = datetime.fromisoformat(f"{str(raw_s).strip().replace(' ', 'T')}{raw_tz}")
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            pass
+    return None
+
+
+def _parse_openweather_timestamp_utc(d: Dict[str, Any]) -> Optional[datetime]:
+    """Parses OpenWeather UTC UNIX `dt` timestamp cleanly when present."""
+    raw_dt = d.get("dt")
+    if raw_dt is None:
+        return None
+    try:
+        return datetime.fromtimestamp(float(raw_dt), tz=timezone.utc)
+    except Exception:
+        return None
+
+
+def fetch_open_meteo_live(city: str = TARGET_CITY, sync_cloud: bool = True) -> Optional[Dict[str, Any]]:
     """
     Fetches real-time weather and air-quality data for New York from Open-Meteo APIs (keyless).
     """
+    import time
+    global _LAST_OM_FAIL_LOG_AT
     latitude, longitude = CITY_COORDS.get(city, (TARGET_LAT, TARGET_LON))
+    t0 = time.time()
     try:
         import urllib.request
         weather_url = f"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m,uv_index"
         aqi_url = f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={latitude}&longitude={longitude}&current=us_aqi,pm10,pm2_5"
-        
+
         req_w = urllib.request.Request(weather_url, headers={"User-Agent": "AgentWeather/1.0"})
         with urllib.request.urlopen(req_w, timeout=8) as resp:
             data_w = json.loads(resp.read().decode())["current"]
-            
+
         req_a = urllib.request.Request(aqi_url, headers={"User-Agent": "AgentWeather/1.0"})
         with urllib.request.urlopen(req_a, timeout=8) as resp:
             data_a = json.loads(resp.read().decode())["current"]
-            
+
         return {
             "source": "Open-Meteo_Live",
             "temperature": float(data_w.get("temperature_2m", 15.0)),
@@ -303,7 +353,19 @@ def fetch_open_meteo_live(city: str = TARGET_CITY) -> Optional[Dict[str, Any]]:
             "aqi": float(data_a.get("us_aqi", 45.0)),
             "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
         }
-    except Exception:
+    except Exception as e:
+        now_s = time.time()
+        if now_s - _LAST_OM_FAIL_LOG_AT >= 60.0:
+            _LAST_OM_FAIL_LOG_AT = now_s
+            log_agent_call(
+                "OpenMeteoAPI",
+                f"Fetch live weather & AQI for {city}",
+                "Fallback to upstream/simulated data",
+                now_s - t0,
+                status="FAILED_FALLBACK",
+                error=e,
+                sync_cloud=sync_cloud,
+            )
         return None
 
 def fetch_open_meteo_history(city: str = "New York", days: int = 730) -> Optional[pd.DataFrame]:
@@ -417,36 +479,63 @@ def fetch_open_meteo_history(city: str = "New York", days: int = 730) -> Optiona
         print(f"[Open-Meteo History Error] {e}")
         return None
 
-def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None) -> Dict[str, Any]:
-    """Fetches real OpenWeather data, falls back to Open-Meteo Live, then simulation."""
+def fetch_raw_openweather(
+    city: str = "New York",
+    api_key: Optional[str] = None,
+    sync_cloud: bool = True,
+) -> Dict[str, Any]:
+    """Fetches fresh OpenWeather data (staleness-checked), falls back to Open-Meteo Live, then simulation."""
+    import time
     api_key = api_key or get_secret("OPENWEATHER_API_KEY")
+    ow_err: Optional[str] = None
     if api_key:
+        t0 = time.time()
         try:
             import requests
             url = f"https://api.openweathermap.org/data/2.5/weather?q={city}&appid={api_key}&units=metric"
             res = requests.get(url, timeout=8)
-            if res.status_code == 200:
-                d = res.json()
-                om_live = fetch_open_meteo_live(city)
-                ny_hour = datetime.now(ZoneInfo("America/New_York")).hour
-                live_uv = om_live["uv_index"] if om_live else max(0.0, round(8.0 * max(0.0, math.sin((ny_hour - 6) * math.pi / 12)), 1))
-                return {
-                    "source": "OpenWeather_Live",
-                    "temperature": float(d["main"]["temp"]),
-                    "humidity": float(d["main"]["humidity"]),
-                    "wind_speed": float(d["wind"]["speed"]),
-                    "wind_deg": float(d["wind"].get("deg", 230.0)),
-                    "precipitation": float(d.get("rain", {}).get("1h", 0.0)),
-                    "uv_index": float(live_uv),
-                    "open_meteo_aqi": float(om_live["aqi"]) if om_live and "aqi" in om_live else None,
-                    "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
-                }
-        except Exception:
-            pass
+            if res.status_code != 200:
+                raise RuntimeError(f"OpenWeather HTTP {res.status_code}")
+            d = res.json()
+            obs_utc = _parse_openweather_timestamp_utc(d)
+            if obs_utc is not None:
+                age_hours = (datetime.now(timezone.utc) - obs_utc).total_seconds() / 3600.0
+                if age_hours > MAX_SENSOR_STALE_HOURS or age_hours < -0.5:
+                    raise RuntimeError(f"Stale OpenWeather reading ({age_hours:.1f}h old)")
+            temp_val = float(d["main"]["temp"])
+            if not math.isfinite(temp_val):
+                raise ValueError("Non-finite OpenWeather temperature")
+            om_live = fetch_open_meteo_live(city, sync_cloud=sync_cloud)
+            ny_hour = datetime.now(ZoneInfo("America/New_York")).hour
+            live_uv = om_live["uv_index"] if om_live else max(0.0, round(8.0 * max(0.0, math.sin((ny_hour - 6) * math.pi / 12)), 1))
+            return {
+                "source": "OpenWeather_Live",
+                "temperature": temp_val,
+                "humidity": float(d["main"]["humidity"]),
+                "wind_speed": float(d["wind"]["speed"]),
+                "wind_deg": float(d["wind"].get("deg", 230.0)),
+                "precipitation": float(d.get("rain", {}).get("1h", 0.0)),
+                "uv_index": float(live_uv),
+                "open_meteo_aqi": float(om_live["aqi"]) if om_live and "aqi" in om_live else None,
+                "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat(),
+            }
+        except Exception as e:
+            ow_err = sanitize_error(e)
+            log_agent_call(
+                "OpenWeatherAPI",
+                f"Fetch live weather for {city}",
+                "Fallback to Open-Meteo / Simulation",
+                time.time() - t0,
+                status="FAILED_FALLBACK",
+                error=ow_err,
+                sync_cloud=sync_cloud,
+            )
 
     # Fallback to keyless Open-Meteo live API
-    live_open_meteo = fetch_open_meteo_live(city)
+    live_open_meteo = fetch_open_meteo_live(city, sync_cloud=sync_cloud)
     if live_open_meteo:
+        if ow_err:
+            live_open_meteo["fallback_reason"] = ow_err
         return live_open_meteo
 
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
@@ -458,7 +547,7 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
     precip = round(random.expovariate(1.0) if random.random() < 0.05 else 0.0, 2)
     uv_val = max(0.0, round(9.0 * max(0.0, math.sin((hour - 6) * math.pi / 12)) + random.uniform(-0.3, 0.3), 1))
 
-    return {
+    out_sim: Dict[str, Any] = {
         "source": "OpenWeather_Simulated",
         "temperature": round(temp, 2),
         "humidity": round(hum, 1),
@@ -466,44 +555,96 @@ def fetch_raw_openweather(city: str = "New York", api_key: Optional[str] = None)
         "wind_deg": wind_deg,
         "precipitation": precip,
         "uv_index": uv_val,
-        "timestamp": now.isoformat()
+        "timestamp": now.isoformat(),
     }
+    if ow_err:
+        out_sim["fallback_reason"] = ow_err
+    return out_sim
 
-def fetch_raw_aqicn(city: str = "New York", api_token: Optional[str] = None) -> Dict[str, Any]:
-    """Fetches real AQICN pollutant data or realistic observation."""
+
+def fetch_raw_aqicn(
+    city: str = "New York",
+    api_token: Optional[str] = None,
+    sync_cloud: bool = True,
+) -> Dict[str, Any]:
+    """Fetches real AQICN pollutant data with sensor timestamp staleness rejection (`>3h`), falling back to Open-Meteo."""
+    import time
     api_token = api_token or get_secret("AQICN_API_TOKEN")
+    aq_err: Optional[str] = None
     if api_token:
+        t0 = time.time()
         try:
             import requests
             url = f"https://api.waqi.info/feed/{city}/?token={api_token}"
             res = requests.get(url, timeout=8)
-            if res.status_code == 200:
-                payload = res.json()
-                if payload.get("status") == "ok":
-                    return {
-                        "source": "AQICN_Live",
-                        "aqi": float(payload["data"].get("aqi", 130)),
-                        "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
-                    }
-        except Exception:
-            pass
+            if res.status_code != 200:
+                raise RuntimeError(f"AQICN HTTP {res.status_code}")
+            payload = res.json()
+            if payload.get("status") != "ok" or not isinstance(payload.get("data"), dict):
+                raise RuntimeError(f"AQICN error status={payload.get('status')}")
+            data = payload["data"]
+            raw_aqi = data.get("aqi")
+            if raw_aqi in (None, "-", ""):
+                raise ValueError("AQICN sensor reading unavailable ('-')")
+            aqi_val = float(raw_aqi)
+            if not math.isfinite(aqi_val) or aqi_val <= 0.0 or aqi_val > 500.0:
+                raise ValueError(f"Out-of-range AQICN AQI value: {raw_aqi}")
 
-    om_live = fetch_open_meteo_live(city)
+            obs_utc = _parse_aqicn_timestamp_utc(data)
+            age_min: Optional[float] = None
+            if obs_utc is not None:
+                age_hours = (datetime.now(timezone.utc) - obs_utc).total_seconds() / 3600.0
+                age_min = round(age_hours * 60.0, 1)
+                if age_hours > MAX_SENSOR_STALE_HOURS or age_hours < -0.5:
+                    raise RuntimeError(
+                        f"Stale AQICN reading ({age_hours:.1f}h old, station_time={obs_utc.isoformat()})"
+                    )
+            out_live: Dict[str, Any] = {
+                "source": "AQICN_Live",
+                "aqi": aqi_val,
+                "timestamp": datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat(),
+            }
+            if obs_utc is not None:
+                out_live["station_time_utc"] = obs_utc.isoformat()
+                out_live["age_minutes"] = age_min
+            station_name = (data.get("city") or {}).get("name")
+            if station_name:
+                out_live["station_name"] = str(station_name)
+            return out_live
+        except Exception as e:
+            aq_err = sanitize_error(e)
+            log_agent_call(
+                "AQICNAPI",
+                f"Fetch live AQI for {city}",
+                "Fallback to Open-Meteo / Simulation",
+                time.time() - t0,
+                status="FAILED_FALLBACK",
+                error=aq_err,
+                sync_cloud=sync_cloud,
+            )
+
+    om_live = fetch_open_meteo_live(city, sync_cloud=sync_cloud)
     if om_live and "aqi" in om_live:
-        return {
+        out_om: Dict[str, Any] = {
             "source": "Open-Meteo_Live",
             "aqi": float(om_live["aqi"]),
             "timestamp": om_live["timestamp"],
         }
+        if aq_err:
+            out_om["fallback_reason"] = aq_err
+        return out_om
 
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     hour = now.astimezone(ZoneInfo("America/New_York")).hour
     base_aqi = 55.0 + 18.0 * math.sin((hour - 8) * math.pi / 8) + random.gauss(0, 6)
-    return {
+    out_sim: Dict[str, Any] = {
         "source": "AQICN_Simulated",
         "aqi": max(30.0, min(350.0, round(base_aqi, 1))),
-        "timestamp": now.isoformat()
+        "timestamp": now.isoformat(),
     }
+    if aq_err:
+        out_sim["fallback_reason"] = aq_err
+    return out_sim
 
 def _write_observability_record(
     log_type: str, file_path: str, record: Dict[str, Any], sync_cloud: bool = True
@@ -527,8 +668,16 @@ def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
     _write_observability_record("forecast_ledger", FORECAST_LEDGER_FILE, record)
 
 
-def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS", error: Optional[str] = None) -> None:
-    """Logs LLM and agent decisions; failed calls are also recorded in failure_log.jsonl."""
+def log_agent_call(
+    agent_name: str,
+    prompt: str,
+    response: str,
+    latency_sec: float,
+    status: str = "SUCCESS",
+    error: Optional[str] = None,
+    sync_cloud: bool = True,
+) -> None:
+    """Logs API and agent calls; failed calls are also recorded in failure_log.jsonl."""
     record = {
         "timestamp": get_pkt_now().isoformat(),
         "agent": agent_name,
@@ -539,9 +688,9 @@ def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: flo
     }
     if error:
         record["error"] = sanitize_error(error)
-    _write_observability_record("agent_call_log", AGENT_CALL_LOG_FILE, record)
+    _write_observability_record("agent_call_log", AGENT_CALL_LOG_FILE, record, sync_cloud=sync_cloud)
     if status != "SUCCESS":
-        _write_observability_record("failure_log", FAILURE_LOG_FILE, record)
+        _write_observability_record("failure_log", FAILURE_LOG_FILE, record, sync_cloud=sync_cloud)
 
 
 def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str, sync_cloud: bool = True) -> None:
@@ -566,10 +715,12 @@ def log_source_provenance(
     backup_used: bool,
     anomaly_flags_count: int = 0,
     missing_hours_detected: int = 0,
+    aqicn_age_minutes: Optional[float] = None,
+    fallback_reason: Optional[str] = None,
     sync_cloud: bool = True,
 ) -> None:
-    """Logs per-hour data provenance, backup-source usage flags, and anomaly counts."""
-    record = {
+    """Logs per-hour data provenance, backup-source usage flags, sensor freshness, and anomaly counts."""
+    record: Dict[str, Any] = {
         "timestamp": get_pkt_now().isoformat(),
         "hour_utc": hour_utc,
         "city": city,
@@ -580,6 +731,10 @@ def log_source_provenance(
         "anomaly_flags_count": int(anomaly_flags_count),
         "missing_hours_detected": int(missing_hours_detected),
     }
+    if aqicn_age_minutes is not None:
+        record["aqicn_age_minutes"] = round(float(aqicn_age_minutes), 1)
+    if fallback_reason:
+        record["fallback_reason"] = sanitize_error(fallback_reason)
     _write_observability_record("source_provenance", SOURCE_PROVENANCE_FILE, record, sync_cloud=sync_cloud)
 
 def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]:

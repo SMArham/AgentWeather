@@ -21,7 +21,7 @@ from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from models_zoo import SarimaxForecaster, PyTorchLSTMRegressor, RidgeBoostingEnsemble
-from utils import CACHE_DIR, get_hopsworks_project, get_pkt_now, safe_fg_read
+from utils import CACHE_DIR, get_hopsworks_project, get_pkt_now, log_agent_call, safe_fg_read
 
 HOPSWORKS_FG_NAME = "agent_weather_features"
 HOPSWORKS_FG_VERSION = 5
@@ -377,6 +377,15 @@ def run_training_pipeline(city: str = "New York"):
                 hw_model.save(model_save_path, keep_original_files=True)
             except Exception as e:
                 print(f"  [Hopsworks MR Note] {e}")
+                log_agent_call(
+                    "HopsworksMR",
+                    f"Upload agentweather_{metric}_champion",
+                    "Retain local champion model in cache",
+                    0.0,
+                    status="FAILED_FALLBACK",
+                    error=e,
+                    sync_cloud=False,
+                )
 
         tournament_results[metric] = {
             "city": city,
@@ -432,6 +441,15 @@ def run_training_pipeline(city: str = "New York"):
                 hw_rep.save(REPORT_FILE, keep_original_files=True)
         except Exception as e:
             print(f"  [Hopsworks Report Sync Note] {e}")
+            log_agent_call(
+                "HopsworksMR",
+                "Upload agentweather_training_report",
+                "Retain local training_report.joblib in cache",
+                0.0,
+                status="FAILED_FALLBACK",
+                error=e,
+                sync_cloud=False,
+            )
 
     print("Training pipeline complete! 4-family champions saved to Model Registry.")
     return tournament_results

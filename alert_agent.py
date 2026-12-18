@@ -150,7 +150,7 @@ def run_alert_agent(state: AgentWeatherState) -> AgentWeatherState:
             log_agent_call("AlertAgent", prompt_summary, alert_summary, time.time() - t0, status="SUCCESS")
         except Exception as e:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
-            log_agent_call("AlertAgent", prompt_summary, "Fallback to deterministic rules", time.time() - t0, status="FAILED", error=sanitize_error(e))
+            log_agent_call("AlertAgent", prompt_summary, "Fallback to deterministic rules", time.time() - t0, status="FAILED_FALLBACK", error=sanitize_error(e))
     else:
         if alerts:
             alert_summary = f"Active Hazards ({len(alerts)}): " + "; ".join(f"{a['metric']} ({a['level']})" for a in alerts)
