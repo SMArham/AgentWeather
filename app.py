@@ -235,7 +235,12 @@ def _format_table_cell(
     if col_low in ("metric",):
         key = raw_str.lower()
         dot_color = _METRIC_COLORS.get(key, "#7AA2F7" if "rolling" in key else "#94A3B8")
-        label = "Rolling 24h Errors" if key == "rolling_24h" else _METRIC_DISPLAY.get(key, raw_str)
+        label = (
+            "Rolling 24h Errors" if key == "rolling_24h"
+            else "Data Quality" if key == "data_quality"
+            else "Source Feed" if key == "ingestion_source"
+            else _METRIC_DISPLAY.get(key, raw_str)
+        )
         return (
             f'<span class="aw-metric-cell"><span class="aw-dot" style="background:{dot_color};"></span>'
             f'<span>{html.escape(label)}</span></span>',
@@ -505,6 +510,10 @@ st.markdown(
     }
     div[data-testid="stMetric"] {
         min-width: 0;
+        min-height: 118px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
     }
     div[data-testid="stPlotlyChart"], .js-plotly-plot {
         width: 100% !important;
@@ -798,8 +807,10 @@ hum_val = forecast.get("humidity", 60)
 hum_label = "Dry" if hum_val < 35 else "Comfortable" if hum_val <= 70 else "Humid"
 uv_val = forecast.get("uv_index", 2.0)
 uv_label = "Low UV" if uv_val < 3 else "Moderate UV" if uv_val < 6 else "High UV" if uv_val < 8 else "Very High UV"
+temp_val = float(forecast.get("temperature", 10.0))
+temp_label = "Freezing" if temp_val <= 0 else "Cold" if temp_val <= 8 else "Cool" if temp_val <= 15 else "Mild" if temp_val <= 22 else "Warm" if temp_val <= 30 else "Hot"
 k1.metric("Air Quality Index (AQI)", f"{aqi_val:.0f}", delta=aqi_label, delta_color="inverse")
-k2.metric("Temperature (°C)", f"{forecast.get('temperature', 10.0):.1f} °C")
+k2.metric("Temperature (°C)", f"{temp_val:.1f} °C", delta=temp_label, delta_color="off")
 k3.metric("Precipitation & Rain", f"{forecast.get('precipitation', 0.0):.1f} mm", delta=f"{forecast.get('rain_probability', 5):.0f}% Rain", delta_color="off")
 
 k4.metric("Relative Humidity", f"{hum_val:.0f} %", delta=hum_label, delta_color="off")
@@ -1326,7 +1337,7 @@ with tab_obs:
                     sim_state = _apply_agent_delta(sim_state, run_weather_report_agent(sim_state))
                     sim_state["simulate_llm_failure"] = False
                     st.session_state["agent_state"] = sim_state
-                    st.session_state["sim_feedback"] = "Simulated API outage: fallback report used and logged in Failed Agent Calls."
+                    st.session_state["sim_feedback"] = "Simulated API outage: fallback report used and logged in Failed API & Agent Calls."
                 st.rerun()
 
             if b4.button("Restore Live State", width="stretch"):
