@@ -224,7 +224,6 @@ def _format_table_cell(
     """Formats a single table cell into escaped HTML plus optional inline TD style & class."""
     col_low = col_name.lower()
     td_cls = ""
-    td_style = ""
 
     if val is None or (isinstance(val, float) and pd.isna(val)):
         return '<span class="aw-muted">—</span>', "aw-num", ""
@@ -300,7 +299,7 @@ def _format_table_cell(
         mag = min(1.0, abs(float(val)))
         alpha = round(0.06 + 0.28 * mag, 3)
         bg = f"rgba(76, 201, 176, {alpha})" if float(val) >= 0 else f"rgba(244, 91, 105, {alpha})"
-        return f"<strong>{float(val):.3f}</strong>", "aw-num aw-heat", f"background:{bg};"
+        return f"<strong>{float(val):.3f}</strong>", "aw-num", f"background:{bg};"
 
     if re.fullmatch(r"[+-]?(?:\d[\d.,%-]*|-)\s*/\s*[+-]?(?:\d[\d.,%-]*|-)", raw_str):
         parts = [p.strip() for p in raw_str.split("/", 1)]
@@ -324,7 +323,7 @@ def _format_table_cell(
         return html.escape(clean_txt), "aw-wrap", ""
 
     cls = "aw-wrap" if len(raw_str) > 22 else ""
-    return html.escape(raw_str), cls, td_style
+    return html.escape(raw_str), cls, ""
 
 
 def _render_presentable_table(
@@ -481,9 +480,6 @@ st.markdown(
         font-weight: 600 !important;
         color: var(--aw-ink) !important;
     }
-    div[data-testid="stDataFrame"], table {
-        font-variant-numeric: tabular-nums;
-    }
     .stTabs [data-baseweb="tab-list"] {
         gap: 1.4rem;
         border-bottom: 1px solid var(--aw-border);
@@ -510,7 +506,7 @@ st.markdown(
     div[data-testid="stMetric"] {
         min-width: 0;
     }
-    div[data-testid="stPlotlyChart"], div[data-testid="stDataFrame"] {
+    div[data-testid="stPlotlyChart"], .js-plotly-plot {
         width: 100% !important;
         max-width: 100% !important;
     }
@@ -544,13 +540,6 @@ st.markdown(
     }
     section[data-testid="stSidebar"] {
         border-right: 1px solid var(--aw-border);
-    }
-    [data-testid="stPlotlyChart"], .js-plotly-plot {
-        max-width: 100% !important;
-    }
-    [data-testid="stDataFrame"] {
-        max-width: 100% !important;
-        overflow-x: auto !important;
     }
     .stMarkdown p { overflow-wrap: anywhere; }
     .aw-tbl-wrap {
@@ -915,12 +904,7 @@ with tab_main:
                 else:
                     reply = ask_agentweather_copilot(active_q, state=state, chat_history=chat_hist)
                     chat_hist.append({"role": "user", "content": active_q})
-                    chat_hist.append({
-                        "role": "assistant",
-                        "content": reply["answer"],
-                        "tools": reply.get("tools_used", []),
-                        "latency": reply.get("latency_sec", 0.0),
-                    })
+                    chat_hist.append({"role": "assistant", "content": reply["answer"]})
                     st.session_state["copilot_history"] = chat_hist[-8:]
                     st.rerun()
 
@@ -1243,7 +1227,7 @@ def _render_ledger_section(
     flatten_predictions: bool = False,
     empty_msg: str = "No records logged yet.",
     alert_prefix: str = "",
-) -> list:
+) -> None:
     """Renders readable recent audit records (merged local + Hopsworks cloud ledgers)."""
     st.markdown(f"**{title}**")
     records = read_merged_ledger_records(log_type, file_path, limit=limit)
@@ -1252,7 +1236,7 @@ def _render_ledger_section(
             st.success(empty_msg)
         else:
             st.info(empty_msg)
-        return []
+        return
     if alert_prefix:
         st.error(f"{len(records)} {alert_prefix}")
     ordered = list(reversed(records))
@@ -1263,7 +1247,6 @@ def _render_ledger_section(
         df_view = pd.DataFrame(ordered)
     df_view = df_view.rename(columns={c: _LEDGER_COL_MAP.get(c, str(c)) for c in df_view.columns})
     _render_presentable_table(df_view, compact_text=True)
-    return records
 
 
 with tab_obs:
