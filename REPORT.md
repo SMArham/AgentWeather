@@ -8,8 +8,10 @@
 ---
 
 ## 1. Data Sources, Alignment & Collection Strategy
-- **Historical Backfill (2 Years / 17,589+ Hourly Rows):** Sourced from the keyless **Open-Meteo Historical Weather & Air Quality Archive** fetched reliably in **180-day chunks**, bridged up to the current UTC hour via the Open-Meteo recent forecast/observation API (`past_days=3`).
-- **Live Hourly Ingestion & Source-Priority Fusion:** Combines **OpenWeather Live**, **AQICN Live**, and **Open-Meteo Live** into one aligned hourly schema (`AQICN_Live ➔ Open-Meteo_Live ➔ Fallback` for AQI; `OpenWeather_Live + Open-Meteo_Live UV ➔ Open-Meteo_Live ➔ Fallback` for weather), preventing synthetic simulated AQI overrides whenever `Open-Meteo_Live` is reachable.
+- **Historical Backfill (2 Years / 17,853+ Hourly Rows, Fixed Source Mapping):**
+  - **Temperature (`temperature_2m`), Humidity (`relative_humidity_2m`), Precipitation Amount (`precipitation` mm), Wind Speed (`wind_speed_10m`), Wind Direction (`wind_direction_10m`):** Sourced from **Open-Meteo Historical Weather (`archive-api.open-meteo.com/v1/archive`, ERA5)** in 180-day chunks (`0` missing rows).
+  - **Air Quality (`us_aqi`) & Solar UV Index (`uv_index`):** Sourced from **Open-Meteo Historical Air Quality (`air-quality-api.open-meteo.com/v1/air-quality`)**, bridged cleanly over recent lag hours via `api.open-meteo.com/v1/forecast` (`past_days=3`). Rain probability (%) is derived deterministically from predicted `precipitation` and `humidity` (`forecast_agent.py`).
+- **Fixed Primary + Backup Order & Outage Audit (`utils.py`, `feature_pipeline.py`):** Sources never swap silently when healthy. Each hourly run uses a strict fixed priority chain (`OpenWeather_Live ➔ Open-Meteo_Live ➔ Simulated` for Weather; `AQICN_Live ➔ Open-Meteo_Live ➔ Simulated` for AQI; `Open-Meteo_Live` for UV Index), never appends simulated readings into training history, records per-hour provenance (`source_provenance` ledger with `backup_used` & anomaly flags), and logs any primary outage, backup switch, or sensor anomaly directly into `drift_log`.
 - **Hourly UTC Alignment & Pre-Storage Validation (`feature_pipeline.py`):**
   1. Converts all timestamps to **UTC** and floors to exact 1-hour boundaries (`floor("h")`).
   2. Averages multiple readings within the same UTC hour (`mean()`, preferring observed non-imputed readings).

@@ -92,6 +92,7 @@ FORECAST_LEDGER_FILE = os.path.join(LOG_DIR, "forecast_ledger.jsonl")
 AGENT_CALL_LOG_FILE = os.path.join(LOG_DIR, "agent_calls.jsonl")
 FAILURE_LOG_FILE = os.path.join(LOG_DIR, "failure_log.jsonl")
 DRIFT_LOG_FILE = os.path.join(LOG_DIR, "drift_log.jsonl")
+SOURCE_PROVENANCE_FILE = os.path.join(LOG_DIR, "source_provenance.jsonl")
 
 import threading
 import atexit
@@ -504,6 +505,17 @@ def fetch_raw_aqicn(city: str = "New York", api_token: Optional[str] = None) -> 
         "timestamp": now.isoformat()
     }
 
+def _write_observability_record(
+    log_type: str, file_path: str, record: Dict[str, Any], sync_cloud: bool = True
+) -> None:
+    """Thread-safe local JSONL append paired with optional Hopsworks observability sync."""
+    with _LOG_FILE_LOCK:
+        with open(file_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    if sync_cloud:
+        sync_log_to_hopsworks(log_type, record)
+
+
 def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
     """Logs model forecasts to the Forecast Ledger in PKT."""
     record = {
@@ -512,10 +524,8 @@ def log_forecast_ledger(city: str, forecast_dict: Dict[str, float]) -> None:
         "horizon": "24h",
         "predictions": forecast_dict
     }
-    with _LOG_FILE_LOCK:
-        with open(FORECAST_LEDGER_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
-    sync_log_to_hopsworks("forecast_ledger", record)
+    _write_observability_record("forecast_ledger", FORECAST_LEDGER_FILE, record)
+
 
 def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: float, status: str = "SUCCESS", error: Optional[str] = None) -> None:
     """Logs LLM and agent decisions; failed calls are also recorded in failure_log.jsonl."""
@@ -529,18 +539,13 @@ def log_agent_call(agent_name: str, prompt: str, response: str, latency_sec: flo
     }
     if error:
         record["error"] = sanitize_error(error)
-    with _LOG_FILE_LOCK:
-        with open(AGENT_CALL_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
-        if status != "SUCCESS":
-            with open(FAILURE_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record) + "\n")
-    sync_log_to_hopsworks("agent_call_log", record)
+    _write_observability_record("agent_call_log", AGENT_CALL_LOG_FILE, record)
     if status != "SUCCESS":
-        sync_log_to_hopsworks("failure_log", record)
+        _write_observability_record("failure_log", FAILURE_LOG_FILE, record)
 
-def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str) -> None:
-    """Logs data or model drift alerts in PKT."""
+
+def log_drift_event(metric: str, drift_type: str, score: float, threshold: float, action: str, sync_cloud: bool = True) -> None:
+    """Logs data drift, model drift, or ingestion source/quality outages in PKT."""
     record = {
         "timestamp": get_pkt_now().isoformat(),
         "metric": metric,
@@ -549,10 +554,33 @@ def log_drift_event(metric: str, drift_type: str, score: float, threshold: float
         "threshold": threshold,
         "action": action
     }
-    with _LOG_FILE_LOCK:
-        with open(DRIFT_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
-    sync_log_to_hopsworks("drift_log", record)
+    _write_observability_record("drift_log", DRIFT_LOG_FILE, record, sync_cloud=sync_cloud)
+
+
+def log_source_provenance(
+    hour_utc: str,
+    city: str,
+    weather_source: str,
+    aqi_source: str,
+    uv_source: str,
+    backup_used: bool,
+    anomaly_flags_count: int = 0,
+    missing_hours_detected: int = 0,
+    sync_cloud: bool = True,
+) -> None:
+    """Logs per-hour data provenance, backup-source usage flags, and anomaly counts."""
+    record = {
+        "timestamp": get_pkt_now().isoformat(),
+        "hour_utc": hour_utc,
+        "city": city,
+        "weather_source": weather_source,
+        "aqi_source": aqi_source,
+        "uv_source": uv_source,
+        "backup_used": bool(backup_used),
+        "anomaly_flags_count": int(anomaly_flags_count),
+        "missing_hours_detected": int(missing_hours_detected),
+    }
+    _write_observability_record("source_provenance", SOURCE_PROVENANCE_FILE, record, sync_cloud=sync_cloud)
 
 def read_ledger_records(file_path: str, limit: int = 10) -> List[Dict[str, Any]]:
     """Reads latest JSONL records from local audit log."""

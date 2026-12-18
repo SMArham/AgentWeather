@@ -21,8 +21,11 @@ from utils import (
     fetch_raw_aqicn,
     fetch_open_meteo_history,
     get_hopsworks_project,
+    get_secret,
     safe_fg_read,
     hydrate_cache_from_bootstrap,
+    log_drift_event,
+    log_source_provenance,
     CACHE_DIR,
 )
 
@@ -455,17 +458,25 @@ def run_feature_pipeline(
     a_raw = fetch_raw_aqicn(city)
 
     # Source-priority AQI fusion: AQICN_Live -> Open-Meteo_Live -> fallback
-    if a_raw.get("source") == "AQICN_Live":
+    w_src = str(w_raw.get("source", "OpenWeather_Simulated"))
+    a_src = str(a_raw.get("source", "AQICN_Simulated"))
+    if a_src == "AQICN_Live":
         live_aqi = a_raw.get("aqi")
+        aqi_src = "AQICN_Live"
     elif w_raw.get("open_meteo_aqi") is not None:
         live_aqi = w_raw.get("open_meteo_aqi")
-    elif w_raw.get("source") == "Open-Meteo_Live" and w_raw.get("aqi") is not None:
+        aqi_src = "Open-Meteo_Live"
+    elif w_src == "Open-Meteo_Live" and w_raw.get("aqi") is not None:
         live_aqi = w_raw.get("aqi")
+        aqi_src = "Open-Meteo_Live"
     else:
         live_aqi = a_raw.get("aqi", 45.0)
+        aqi_src = a_src
 
-    is_real_weather = "Simulated" not in str(w_raw.get("source", ""))
-    is_real_aqi = "Simulated" not in str(a_raw.get("source", "")) or (w_raw.get("open_meteo_aqi") is not None)
+    uv_src = "OpenWeather_Simulated" if "Simulated" in w_src else "Open-Meteo_Live"
+    is_real_weather = "Simulated" not in w_src
+    is_real_aqi = ("Simulated" not in a_src) or (w_raw.get("open_meteo_aqi") is not None)
+    backup_used = (w_src != "OpenWeather_Live") or (aqi_src != "AQICN_Live")
     current_hour_utc = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     current_record = {
         "timestamp": current_hour_utc.isoformat(),
@@ -535,6 +546,42 @@ def run_feature_pipeline(
         f"Missing hours detected: {val_stats['missing_hours_detected']} | "
         f"Imputed rows: {int(df_features['is_imputed'].sum())}/{len(df_features)}"
     )
+
+    cloud_sync = not skip_hopsworks_write
+    log_source_provenance(
+        hour_utc=current_hour_utc.isoformat(),
+        city=city,
+        weather_source=w_src,
+        aqi_source=aqi_src,
+        uv_source=uv_src,
+        backup_used=backup_used,
+        anomaly_flags_count=val_stats["out_of_range_nullified"],
+        missing_hours_detected=val_stats["missing_hours_detected"],
+        sync_cloud=cloud_sync,
+    )
+    anomaly_total = int(val_stats["out_of_range_nullified"]) + int(val_stats["missing_hours_detected"])
+    outage_notes = []
+    if "Simulated" in w_src or "Simulated" in aqi_src:
+        outage_notes.append(f"AllLiveDown->{w_src}/{aqi_src}")
+    else:
+        if get_secret("OPENWEATHER_API_KEY") and w_src != "OpenWeather_Live":
+            outage_notes.append(f"OpenWeather->{w_src}")
+        if get_secret("AQICN_API_TOKEN") and aqi_src != "AQICN_Live":
+            outage_notes.append(f"AQICN->{aqi_src}")
+    if anomaly_total > 0:
+        outage_notes.append(
+            f"Anomalies={val_stats['out_of_range_nullified']},GapHours={val_stats['missing_hours_detected']}"
+        )
+    if outage_notes:
+        outage_type = "Source Outage (Backup Fallback)" if any("->" in n for n in outage_notes) else "Sensor Anomaly / Gap Outage"
+        log_drift_event(
+            "ingestion_source" if any("->" in n for n in outage_notes) else "data_quality",
+            outage_type,
+            float(max(1, anomaly_total)),
+            0.0,
+            f"Fallback Active ({'; '.join(outage_notes)})",
+            sync_cloud=cloud_sync,
+        )
 
     # Hopsworks Feature Store integration (v5 schema with is_imputed flags)
     project = get_hopsworks_project() if not skip_hopsworks_write else None

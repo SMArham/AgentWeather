@@ -20,6 +20,7 @@ from utils import (
     FORECAST_LEDGER_FILE,
     AGENT_CALL_LOG_FILE,
     DRIFT_LOG_FILE,
+    SOURCE_PROVENANCE_FILE,
     CACHE_DIR,
 )
 from feature_pipeline import (
@@ -188,7 +189,34 @@ def test_logging_ledgers():
     d_logs = read_ledger_records(DRIFT_LOG_FILE, limit=3)
     assert len(f_logs) > 0 and len(a_logs) > 0 and len(d_logs) > 0, "Ledgers missing entries!"
     assert "+05:00" in f_logs[-1]["timestamp"], "Forecast ledger timestamp not PKT!"
-    print("  ✓ Forecast, Agent Call, and Drift Ledgers verified in PKT.")
+
+    # Verify source provenance & primary outage logging into drift_log in isolated temp directory
+    import tempfile
+    from unittest.mock import patch
+    import feature_pipeline as _fp
+    import utils as _u
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_csv = os.path.join(tmpdir, "fs.csv")
+        tmp_prov = os.path.join(tmpdir, "prov.jsonl")
+        tmp_drift = os.path.join(tmpdir, "drift.jsonl")
+        pd.read_csv(os.path.join(CACHE_DIR, "feature_store_cache.csv")).to_csv(tmp_csv, index=False)
+        with (
+            patch.object(_fp, "FEATURE_STORE_CSV", tmp_csv),
+            patch.object(_u, "SOURCE_PROVENANCE_FILE", tmp_prov),
+            patch.object(_u, "DRIFT_LOG_FILE", tmp_drift),
+            patch.object(_fp, "get_secret", side_effect=lambda k, default="": "dummy_key" if k in ("OPENWEATHER_API_KEY", "AQICN_API_TOKEN") else default),
+            patch.object(_fp, "fetch_raw_openweather", return_value={"source": "Open-Meteo_Live", "temperature": 5.0, "humidity": 70.0, "wind_speed": 2.0, "wind_deg": 240.0, "precipitation": 0.0, "uv_index": 0.0, "open_meteo_aqi": 52.0}),
+            patch.object(_fp, "fetch_raw_aqicn", return_value={"source": "Open-Meteo_Live", "aqi": 52.0}),
+            patch.object(_fp, "fetch_open_meteo_history", return_value=None),
+        ):
+            _fp.run_feature_pipeline(TARGET_CITY, skip_hopsworks_write=True)
+        prov_recs = read_ledger_records(tmp_prov, limit=2)
+        outage_recs = read_ledger_records(tmp_drift, limit=2)
+        assert prov_recs and prov_recs[-1]["backup_used"] is True and prov_recs[-1]["aqi_source"] == "Open-Meteo_Live", f"Provenance log mismatch: {prov_recs}"
+        assert outage_recs and "Source Outage" in outage_recs[-1]["drift_type"] and "Backup Fallback" in outage_recs[-1]["drift_type"] and "Fallback Active" in outage_recs[-1]["action"], f"Drift outage log mismatch: {outage_recs}"
+
+    print("  ✓ Forecast, Agent Call, Drift (incl. Source Outage), and Source Provenance Ledgers verified in PKT.")
 
 
 def test_tiered_imputation_and_peak_validation():
