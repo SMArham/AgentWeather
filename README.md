@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 🌐 **Live Deployed Dashboard:** **[https://agentweather1001.streamlit.app/](https://agentweather1001.streamlit.app/)**  
-📄 **Technical Report:** **[REPORT.md](REPORT.md)**
+📄 **Technical Report:** **[REPORT.md](REPORT.md)** · **[AgentWeather_Final_Report.docx](AgentWeather_Final_Report.docx)**
 
 ---
 
@@ -33,7 +33,7 @@
 ```mermaid
 flowchart LR
     A["OpenWeather + AQICN + Open-Meteo APIs"] --> B["feature_pipeline.py\nUTC Floor, Hourly Mean, Range Check, Tiered Imputation"]
-    B --> C["Hopsworks Feature Store v5\n(17,589+ Clean Hourly Rows + Bootstrap Cache)"]
+    B --> C["Hopsworks Feature Store v5\n(17,869+ Clean Hourly Rows + Bootstrap Cache)"]
     C --> D["training_pipeline.py\nOne Model Per Metric (4 Families / 6 Candidates)"]
     D --> E["Hopsworks Model Registry\n(0.5% Improvement Gate + Atomic Sync)"]
     E --> F["LangGraph StateGraph (Annotated Reducer)"]
@@ -51,16 +51,16 @@ flowchart LR
 ---
 
 ## 🏆 One-Model-Per-Metric Tournament vs 24-Hour Naive Baseline
-Each metric independently evaluates **6 candidates across 4 Model Families** — **Statistical (`Contiguous 1h SARIMAX` with multi-season PCA)**, **Classical ML (`RidgeCV`, `RandomForestRegressor`, `HistGradientBoostingRegressor`)**, **Deep Learning (`24h Sequence PyTorch LSTM` with chronological early stopping)**, and **Hybrid Ensemble (`RidgeBoostingEnsemble`: 50% RidgeCV + 50% HistGradientBoosting)** — on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`17,591+` hourly records, exact `T+24h` timestamp alignment, **imputed target rows excluded**). Generalization and statistical rigor add **3-fold `TimeSeriesSplit` CV**, **`Adjusted R²`**, **Overfit Fit Ratio (`Val/Train RMSE`)**, **Diebold-Mariano HAC tests (`h=24` lag, `p < 0.05` across all 6 metrics)**, **68%/95% PI calibration**, and 30 causal `RidgeCV` intermediate anchor models (`+1h/+3h/+6h/+12h/+18h` + `T+24h`):
+Each metric independently evaluates **6 candidates across 4 Model Families** — **Statistical (`Contiguous 1h SARIMAX` with multi-season PCA)**, **Classical ML (`RidgeCV`, `RandomForestRegressor`, `HistGradientBoostingRegressor`)**, **Deep Learning (`24h Sequence PyTorch LSTM` with chronological early stopping)**, and **Hybrid Ensemble (`RidgeBoostingEnsemble`: 50% RidgeCV + 50% HistGradientBoosting)** — on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`17,869` hourly records, exact `T+24h` timestamp alignment, **imputed target rows excluded**). Generalization and statistical rigor add **3-fold `TimeSeriesSplit` CV**, **`Adjusted R²`**, **Overfit Fit Ratio (`Val/Train RMSE`)**, **Diebold-Mariano HAC tests (`h=24` lag, 5/6 strict `p < 0.05`, UV borderline `p = 0.0662`)**, **68%/95% PI calibration**, and 30 causal `RidgeCV` intermediate anchor models (`+1h/+3h/+6h/+12h/+18h` + `T+24h`):
 
 | Metric | Champion Model | Naive Val RMSE | Champion Val RMSE | Val R² | Test RMSE (Champ / Naive) | Improvement | Fit Ratio | DM `p`-val / PI (68%/95%) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Precipitation** | Statistical SARIMAX (1h) | 1.135 | **0.802** | 0.009 | **0.780** / 1.089 | **+29.4%** | `1.30x` | `0.0019` / `95.4% / 97.2%` |
-| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.534 | **1.162** | 0.177 | **1.331** / 1.580 | **+23.6%** | `0.88x` | `0.0023` / `66.7% / 93.1%` |
-| **Humidity** | Classical RidgeCV | 19.612 | **16.134** | 0.395 | **12.764** / 15.224 | **+18.7%** | `1.16x` | `0.0003` / `79.4% / 98.8%` |
-| **AQI** | Ensemble (Ridge + HistGB) | 21.705 | **18.128** | 0.404 | **12.186** / 17.762 | **+16.5%** | `1.53x` | `< 1e-4` / `85.9% / 99.0%` |
-| **UV Index** | Deep Learning LSTM (6h Seq) | 1.158 | **0.970** | 0.833 | **0.605** / 0.676 | **+16.2%** | `1.84x` | `0.0314` / `92.3% / 97.3%` |
-| **Temperature** | Ensemble (Ridge + HistGB) | 3.610 | **3.183** | 0.700 | **2.867** / 3.258 | **+11.8%** | `1.12x` | `0.0079` / `75.0% / 96.7%` |
+| **Precipitation** | Statistical SARIMAX (1h) | 1.192 | **0.801** | 0.009 | **0.772** / 1.069 | **+29.4%** | `1.30x` | `0.0020` / `95.1% / 97.2%` |
+| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.518 | **1.138** | 0.177 | **1.420** / 1.667 | **+25.0%** | `0.89x` | `0.0052` / `65.1% / 89.8%` |
+| **Humidity** | Classical RidgeCV | 18.910 | **15.626** | 0.426 | **13.198** / 15.821 | **+17.3%** | `1.12x` | `0.0002` / `76.1% / 98.1%` |
+| **AQI** | Ensemble (Ridge + HistGB) | 21.383 | **17.830** | 0.388 | **13.000** / 18.928 | **+16.7%** | `1.50x` | `< 1e-4` / `85.3% / 98.2%` |
+| **UV Index** | Classical HistGradientBoosting | 1.140 | **0.965** | 0.836 | **0.571** / 0.631 | **+15.4%** | `1.81x` | `0.0662` / `92.9% / 97.6%` |
+| **Temperature** | Ensemble (Ridge + HistGB) | 3.421 | **3.044** | 0.669 | **3.149** / 3.672 | **+11.0%** | `1.07x` | `0.0057` / `70.3% / 94.1%` |
 
 ---
 

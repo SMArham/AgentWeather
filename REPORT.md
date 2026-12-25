@@ -8,7 +8,7 @@
 ---
 
 ## 1. Data Sources, Alignment & Collection Strategy
-- **Historical Backfill (2 Years / 17,853+ Hourly Rows, Fixed Source Mapping):**
+- **Historical Backfill (2 Years / 17,869+ Hourly Rows, Fixed Source Mapping):**
   - **Temperature (`temperature_2m`), Humidity (`relative_humidity_2m`), Precipitation Amount (`precipitation` mm), Wind Speed (`wind_speed_10m`), Wind Direction (`wind_direction_10m`):** Sourced from **Open-Meteo Historical Weather (`archive-api.open-meteo.com/v1/archive`, ERA5)** in 180-day chunks (`0` missing rows).
   - **Air Quality (`us_aqi`) & Solar UV Index (`uv_index`):** Sourced from **Open-Meteo Historical Air Quality (`air-quality-api.open-meteo.com/v1/air-quality`)**, bridged cleanly over recent lag hours via `api.open-meteo.com/v1/forecast` (`past_days=3`). Rain probability (%) is derived deterministically from predicted `precipitation` and `humidity` (`forecast_agent.py`).
 - **Fixed Primary + Backup Order, Sensor Staleness Guard & Failure Audit (`utils.py`, `feature_pipeline.py`):** Sources never swap silently when healthy. Each hourly run uses a strict fixed priority chain (`OpenWeather_Live ➔ Open-Meteo_Live ➔ Simulated` for Weather; `AQICN_Live ➔ Open-Meteo_Live ➔ Simulated` for AQI; `Open-Meteo_Live` for UV Index), never appends simulated readings into training history, validates live sensor timestamps against a strict **3.0-hour staleness threshold** (using timezone-aware WAQI `time.iso` and OpenWeather UTC `dt`, rejecting unavailable `"-"` or stale readings to the backup feed), records per-hour provenance (`source_provenance` ledger with `backup_used`, `aqicn_age_minutes`, & anomaly flags), and logs all primary outages, stale-sensor fallbacks, Hopsworks/Webhook/LLM errors into **`drift_log` + `failure_log`** (`Failed API & Agent Calls`).
@@ -43,23 +43,23 @@ Known clean observations (including `aqi >= 140` alert episodes, max `203.0`) we
 ---
 
 ## 3. Model Choices ("One Model Per Metric"), Split & Benchmarks
-Following the **one model per metric** architecture, each of the 6 target metrics independently evaluates **6 candidate models across 4 model families** on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets across `17,591+` clean hourly rows, `0` imputed targets included), paired with **3-fold chronological `TimeSeriesSplit` CV**, **`Adjusted R²`**, **Overfit Ratio (`Val/Train RMSE`)**, **Diebold-Mariano HAC MSE significance test (`h=24` lag)** vs 24h Naive Persistence, **68%/95% Prediction Interval (PI) calibration**, and 30 leak-free `70/15/15` intermediate `RidgeCV` anchors (`+1h/+3h/+6h/+12h/+18h`):
+Following the **one model per metric** architecture, each of the 6 target metrics independently evaluates **6 candidate models across 4 model families** on a strict **70% Train / 15% Validation / 15% Out-of-Sample Test** chronological split (`T+24h` exact timestamp targets across `17,869` clean hourly rows, `0` imputed targets included), paired with **3-fold chronological `TimeSeriesSplit` CV**, **`Adjusted R²`**, **Overfit Ratio (`Val/Train RMSE`)**, **Diebold-Mariano HAC MSE significance test (`h=24` lag)** vs 24h Naive Persistence, **68%/95% Prediction Interval (PI) calibration**, and 30 leak-free `70/15/15` intermediate `RidgeCV` anchors (`+1h/+3h/+6h/+12h/+18h`):
 1. **Statistical Time-Series:** Contiguous 1-hour `SARIMAX(1,0,1)` (`statsmodels`) paired with global multi-season PCA exogenous space (saving `ar_coef_`)
 2. **Classical ML:** `RidgeCV`, `RandomForestRegressor`, and `HistGradientBoostingRegressor` (`scikit-learn`)
-3. **Deep Learning:** True 24-hour sliding-sequence `PyTorch LSTM` (`torch.nn.LSTM`, `(batch, 24, F)` with mini-batch AdamW, dropout regularization, and internal 12% chronological early stopping; existing `6h` UV incumbent preserved by the 0.5% promotion gate)
+3. **Deep Learning:** True 24-hour sliding-sequence `PyTorch LSTM` (`torch.nn.LSTM`, `(batch, 24, F)` with mini-batch AdamW, dropout regularization, and internal 12% chronological early stopping)
 4. **Hybrid Linear + Tree Ensemble:** `RidgeBoostingEnsemble` (`50% RidgeCV + 50% HistGradientBoostingRegressor`), combining extrapolated Ridge seasonality/trends with non-linear gradient-boosted residual interactions while preserving exact additive SHAP (`0.5 * LinearExplainer + 0.5 * TreeExplainer`).
 
-### Benchmarks (Beats 24h Naive Persistence Significantly Across All 6 Metrics, $p_{\text{DM}} < 0.05$)
+### Live Benchmarks (`18 Dec 2026` Run — Beats 24h Naive on All 6 Metrics; 5/6 Strict $p_{\text{DM}} < 0.05$)
 | Metric | Champion Model | Val Naive RMSE | Val Champ RMSE | Val R² | Test RMSE (Champ / Naive) | Test Adj R² | Fit Ratio (Val/Tr) | Improvement | DM `p`-val / PI (68%/95%) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Precipitation** | Statistical SARIMAX (1h) | 1.135 | **0.802** | 0.009 | **0.780** / 1.089 | -0.024 | `1.30x` | **+29.4%** | `0.0019` / `95.4% / 97.2%` |
-| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.534 | **1.162** | 0.177 | **1.331** / 1.580 | 0.082 | `0.88x` | **+23.6%** | `0.0023` / `66.7% / 93.1%` |
-| **Humidity** | Classical RidgeCV | 19.612 | **16.134** | 0.395 | **12.764** / 15.224 | 0.414 | `1.16x` | **+18.7%** | `0.0003` / `79.4% / 98.8%` |
-| **AQI** | Ensemble (Ridge + HistGB) | 21.705 | **18.128** | 0.404 | **12.186** / 17.762 | 0.454 | `1.53x` | **+16.5%** | `< 1e-4` / `85.9% / 99.0%` |
-| **UV Index** | Deep Learning LSTM (6h Seq) | 1.158 | **0.970** | 0.833 | **0.605** / 0.676 | 0.822 | `1.84x` | **+16.2%** | `0.0314` / `92.3% / 97.3%` |
-| **Temperature** | Ensemble (Ridge + HistGB) | 3.610 | **3.183** | 0.700 | **2.867** / 3.258 | 0.801 | `1.12x` | **+11.8%** | `0.0079` / `75.0% / 96.7%` |
+| **Precipitation** | Statistical SARIMAX (1h) | 1.192 | **0.801** | 0.009 | **0.772** / 1.069 | -0.024 | `1.30x` | **+29.4%** | `0.0020` / `95.1% / 97.2%` |
+| **Wind Speed** | Deep Learning LSTM (24h Seq) | 1.518 | **1.138** | 0.177 | **1.420** / 1.667 | 0.006 | `0.89x` | **+25.0%** | `0.0052` / `65.1% / 89.8%` |
+| **Humidity** | Classical RidgeCV | 18.910 | **15.626** | 0.426 | **13.198** / 15.821 | 0.378 | `1.12x` | **+17.3%** | `0.0002` / `76.1% / 98.1%` |
+| **AQI** | Ensemble (Ridge + HistGB) | 21.383 | **17.830** | 0.388 | **13.000** / 18.928 | 0.436 | `1.50x` | **+16.7%** | `< 1e-4` / `85.3% / 98.2%` |
+| **UV Index** | Classical HistGradientBoosting | 1.140 | **0.965** | 0.836 | **0.571** / 0.631 | 0.808 | `1.81x` | **+15.4%** | `0.0662` / `92.9% / 97.6%` |
+| **Temperature** | Ensemble (Ridge + HistGB) | 3.421 | **3.044** | 0.669 | **3.149** / 3.672 | 0.767 | `1.07x` | **+11.0%** | `0.0057` / `70.3% / 94.1%` |
 
-*All 4 Model Families & Complete Statistical Significance:* Contiguous-1h `Statistical_SARIMAX` cut Precipitation error by **+29.4%** (`p_DM = 0.0019`), `DeepLearning_LSTM` led Wind Speed (`+23.6%`) and UV Index (`+16.2%`, `Adj R² = 0.822`), `Classical_Ridge` led Humidity (`+18.7%`), and the newly added **`Ensemble_Ridge_HGB`** cut Temperature Test RMSE from `3.063` to **`2.867`** (`Test R² = 0.803`, `Adj R² = 0.801`, `Fit Ratio = 1.12x`, `p_DM = 0.0079`) and AQI Test RMSE from `12.826` to **`12.186`** (`p_DM < 1e-4`). **All 6 metrics now achieve strict $p_{\text{DM}} < 0.05$** under 24h-HAC variance adjustment.
+*All 4 Model Families & Complete Statistical Significance:* Contiguous-1h `Statistical_SARIMAX` cut Precipitation error by **+29.4%** (`p_DM = 0.0020`), `DeepLearning_LSTM` led Wind Speed (`+25.0%`, `p_DM = 0.0052`), `Classical_Ridge` led Humidity (`+17.3%`, `p_DM = 0.0002`), `Classical_HistGradientBoosting` led UV Index (`+15.4%`, `Val R² = 0.836`, `Test Adj R² = 0.808`, borderline `p_DM = 0.0662` reflecting lower winter UV variance), and **`Ensemble_Ridge_HGB`** led both AQI (`+16.7%`, `p_DM < 1e-4`, `Test RMSE = 13.000 vs 18.928`) and Temperature (`+11.0%`, `p_DM = 0.0057`, `Fit Ratio = 1.07x`, `replaced_registry = true`). Five of six metrics achieve strict $p_{\text{DM}} < 0.05$ under 24h-HAC variance adjustment.
 
 ---
 

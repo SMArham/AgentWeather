@@ -38,6 +38,7 @@ credentials.json
 # Internship Documents & Presentations (Excluded from Git)
 *.pdf
 *.docx
+!AgentWeather_Final_Report.docx
 *.pptx
 *.ppt
 *.doc
