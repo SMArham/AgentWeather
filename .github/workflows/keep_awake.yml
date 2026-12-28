@@ -5,7 +5,7 @@ permissions:
 
 on:
   schedule:
-    - cron: '0 */4 * * *'  # Every 4 hours (well under Streamlit Cloud's 12h hibernation timeout)
+    - cron: '17 */2 * * *'  # Off-peak every 2h (avoids :00 GitHub cron lag pushing past Streamlit's 12h sleep)
   workflow_dispatch:
   push:
     branches: [ main ]
