@@ -211,7 +211,7 @@ All scheduled workflows run on **off-peak minutes** on ephemeral `ubuntu-latest`
 | [`app.py`](app.py) / [`utils.py`](utils.py) | 4-tab Streamlit UI, hot-reload guard, circuit-breaker, sanitized logs |
 | [`test_pipeline.py`](test_pipeline.py) | 8-suite verification harness |
 | [`bootstrap/`](bootstrap) / [`.github/workflows/`](.github/workflows) | Compressed `1.91 MB` warm-start snapshot + 4 CI/CD workflows |
-| [`AgentWeather_Final_Report.pdf`](AgentWeather_Final_Report.pdf) | Complete bordered technical & engineering-journey report (PDF, 29 figures) |
+| [`AgentWeather_Final_Report.pdf`](AgentWeather_Final_Report.pdf) | Complete bordered technical & engineering-journey report (PDF, 28 figures) |
 
 ---
 
