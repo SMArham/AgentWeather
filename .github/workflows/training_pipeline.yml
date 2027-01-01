@@ -5,7 +5,7 @@ permissions:
 
 on:
   schedule:
-    - cron: '0 19 * * *'  # 00:00 PKT (19:00 UTC) daily
+    - cron: '23 19 * * *'  # 00:23 PKT (19:23 UTC) daily, off-peak minute
   workflow_dispatch:       # Triggered manually or on drift detection
 
 concurrency:

@@ -160,8 +160,8 @@ flowchart LR
 | Workflow | Schedule / Trigger | Purpose |
 | :--- | :--- | :--- |
 | [`ci_tests.yml`](.github/workflows/ci_tests.yml) | Push / PR to `main` | `py_compile` (15 modules), pipeline check, `8/8` `test_pipeline.py` |
-| [`feature_pipeline.yml`](.github/workflows/feature_pipeline.yml) | Hourly (`0 * * * *`) | OpenWeather + AQICN + Open-Meteo (`>3h` guard) -> FG v5 -> `graph.py --hourly-schedule` |
-| [`training_pipeline.yml`](.github/workflows/training_pipeline.yml) | Daily (`0 19 * * *`) / Drift | 4 families x 6 metrics, `0.5%` gate, MR + 30 anchor sync |
+| [`feature_pipeline.yml`](.github/workflows/feature_pipeline.yml) | Hourly (`17 * * * *`) | OpenWeather + AQICN + Open-Meteo (`>3h` guard) -> FG v5 -> `graph.py --hourly-schedule` |
+| [`training_pipeline.yml`](.github/workflows/training_pipeline.yml) | Daily (`23 19 * * *`) / Drift | 4 families x 6 metrics, `0.5%` gate, MR + 30 anchor sync |
 | [`keep_awake.yml`](.github/workflows/keep_awake.yml) | Every 2h (`17 */2 * * *`) | Off-peak Playwright ping keeps live Streamlit URL awake (<12h sleep limit) |
 
 </details>

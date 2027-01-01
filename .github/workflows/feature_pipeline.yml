@@ -5,7 +5,7 @@ permissions:
 
 on:
   schedule:
-    - cron: '0 * * * *'  # Runs every hour
+    - cron: '17 * * * *'  # Off-peak hourly (avoids :00 GitHub Actions cron congestion)
   workflow_dispatch:
 
 concurrency:
